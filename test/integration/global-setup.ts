@@ -9,7 +9,7 @@ export default async function setup() {
   const tables = await db.$queryRaw<{ tablename: string }[]>`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
   await db.$executeRawUnsafe(`TRUNCATE ${tables.map((t) => `"${t.tablename}"`).join(', ')} RESTART IDENTITY CASCADE`);
   process.env.DATABASE_URL = url;
-  const { seedAll } = await import('../../src/domain/demo');
+  const { seedAll } = await import('../../src/domain/demo.js');
   await seedAll(db);
   await db.$disconnect();
 }

@@ -1,7 +1,7 @@
 /**
  * End-to-end smoke test against a running API (local or deployed):
  *   npx tsx scripts/smoke.ts http://localhost:4000
- *   npx tsx scripts/smoke.ts https://nimbus-api.vercel.app --rate-limit
+ *   npx tsx scripts/smoke.ts https://nimbus-api-omega.vercel.app --rate-limit
  * Signs in as jo@nimbus.example, resets the demo data, runs the eSIM activation flow,
  * watches the order over SSE, polls the eSIM profile, and optionally checks rate limits.
  */

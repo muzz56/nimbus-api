@@ -8,8 +8,8 @@ and porting systems for web and mobile at once.
 
 Fictional brand and data. Built with AI-assisted engineering (Claude Code).
 
-- **Playground:** <https://nimbus-api.vercel.app/api/graphql> (GraphiQL, runs in the browser)
-- **Health:** <https://nimbus-api.vercel.app/api/health>
+- **Playground:** <https://nimbus-api-omega.vercel.app/api/graphql> (GraphiQL, runs in the browser)
+- **Health:** <https://nimbus-api-omega.vercel.app/api/health>
 - **Schema (SDL):** [packages/client/schema.graphql](packages/client/schema.graphql) · [type reference](docs/SCHEMA.md)
 - **Frontend integration guide:** [INTEGRATION.md](INTEGRATION.md)
 

@@ -26,7 +26,7 @@ export interface TokenStore {
 }
 
 export interface NimbusClientOptions {
-  /** e.g. https://nimbus-api.vercel.app/api/graphql */
+  /** e.g. https://nimbus-api-omega.vercel.app/api/graphql */
   uri: string;
   tokens: TokenStore;
   /** 'sse' (default) streams subscriptions; 'poll' disables them (use pollInterval instead). */

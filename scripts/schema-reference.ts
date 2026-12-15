@@ -3,6 +3,7 @@
  * README.md between the schema markers. Run with `npm run docs:schema`.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   isEnumType,
   isInputObjectType,
@@ -52,11 +53,11 @@ const named = Object.values(schema.getTypeMap())
 const roots = `### Queries\n\n${rootTable(query)}\n\n### Mutations\n\n${rootTable(mutation)}\n\n### Subscriptions (SSE)\n\n${rootTable(subscription)}`;
 
 writeFileSync(
-  new URL('../docs/SCHEMA.md', import.meta.url),
+  join(__dirname, '../docs/SCHEMA.md'),
   `# Nimbus API schema reference\n\nGenerated from the live schema by \`npm run docs:schema\`. Do not edit by hand.\nThe SDL lives at [packages/client/schema.graphql](../packages/client/schema.graphql).\n\n## Operations\n\n${roots.replace(/^### /gm, '### ')}\n\n## Types\n\n${named.map(typeSection).join('\n\n')}\n`,
 );
 
-const readmeUrl = new URL('../README.md', import.meta.url);
+const readmeUrl = join(__dirname, '../README.md');
 const readme = readFileSync(readmeUrl, 'utf8');
 const start = '<!-- schema:start -->';
 const end = '<!-- schema:end -->';
