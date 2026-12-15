@@ -20,7 +20,7 @@ Fictional brand and data. Built with AI-assisted engineering (Claude Code).
 | Real-time | GraphQL subscriptions over Server-Sent Events, with a polling fallback |
 | Auth | Email + one-time code, JWT access tokens, rotating refresh tokens with reuse detection |
 | Resilience | Per-call timeouts, retries with exponential backoff and jitter, idempotency keys, circuit breakers, typed error mapping |
-| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 93 Vitest tests |
+| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 100 Vitest tests |
 
 ## Architecture
 
@@ -233,6 +233,13 @@ Useful environment variables (all optional except `DATABASE_URL` and, in product
 4. **Deployments → Redeploy** (or push to `main`).
 5. Nothing else: the build (`scripts/vercel-build.mjs`) runs `prisma migrate deploy` over the unpooled URL and seeds the catalogue and demo users. To run it by hand instead: `DATABASE_URL="<unpooled url>" npx prisma migrate deploy && DATABASE_URL="<unpooled url>" npm run db:seed`, and set `SKIP_SEED=true`.
 
+Two things Vercel's Node runtime needs, both learned on the first deploy:
+
+- Functions are compiled to **CommonJS** with the project `tsconfig.json`, so it uses
+  `module: NodeNext` in a package without `"type": "module"`. `ESNext` output crashes on load.
+- The runtime can't `require()` an **ESM-only** package. Every runtime dependency has a CommonJS
+  entry, which is why access tokens are signed with `node:crypto` rather than `jose`.
+
 ## For frontend developers
 
 The contract lives in [packages/client](packages/client): `schema.graphql`, shared operations in
@@ -351,6 +358,8 @@ scripts/                vercel-build, smoke test, schema printing and docs
 - Circuit breakers and the in-memory pub/sub live per serverless instance. The breaker still protects
   each instance; cross-instance events reach subscribers through their poll (about one second).
   Rate limits are shared across instances because they live in Postgres.
+- Each SSE stream completes after about 50 seconds (the function time limit). Clients resubscribe
+  if the order is not yet terminal; [INTEGRATION.md](INTEGRATION.md) shows how.
 - The mock services share the gateway's database for convenience, in their own `svc_*` tables.
 - Payments accept only published processor test numbers. There is no real payment provider, and no real
   card, carrier, person or phone number anywhere in this project.
