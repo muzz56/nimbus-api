@@ -1,0 +1,31 @@
+{
+  "name": "@nimbus/api-client",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Nimbus API contract: schema.graphql, shared operations, typed documents and an Apollo Client reference setup.",
+  "license": "MIT",
+  "main": "src/index.ts",
+  "files": [
+    "schema.graphql",
+    "operations",
+    "src",
+    "codegen.ts"
+  ],
+  "scripts": {
+    "codegen": "graphql-codegen --config codegen.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@apollo/client": "^3.14.0",
+    "graphql": "^16.0.0",
+    "graphql-sse": "^2.5.0"
+  },
+  "devDependencies": {
+    "@apollo/client": "^3.14.1",
+    "@graphql-codegen/cli": "^5.0.7",
+    "@graphql-codegen/client-preset": "^4.8.3",
+    "@graphql-typed-document-node/core": "^3.2.0",
+    "graphql-sse": "^2.6.4",
+    "typescript": "^5.9.3"
+  }
+}

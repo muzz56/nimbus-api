@@ -1,0 +1,114 @@
+fragment MoneyFields on Money {
+  cents
+  formatted
+}
+
+fragment PlanFields on Plan {
+  id
+  name
+  price { ...MoneyFields }
+  dataGb
+  minutes
+  texts
+  hotspotGb
+  network
+  speed
+  tagline
+  perks
+  trialDays
+  isTrial
+  popular
+}
+
+fragment PaymentMethodFields on PaymentMethod {
+  id
+  brand
+  last4
+  expMonth
+  expYear
+  holderName
+  isDefault
+}
+
+fragment QuoteFields on Quote {
+  id
+  status
+  nextStep
+  expiresAt
+  secondsUntilExpiry
+  plan { ...PlanFields }
+  simOption
+  iccid
+  shippingAddress { name line1 line2 city state zip }
+  paymentMethod { ...PaymentMethodFields }
+  promoCode
+  promoLabel
+  pricing {
+    lines { label detail amount { ...MoneyFields } monthly }
+    subtotal { ...MoneyFields }
+    discount { ...MoneyFields }
+    tax { ...MoneyFields }
+    dueToday { ...MoneyFields }
+    monthly { ...MoneyFields }
+    balanceCredit { ...MoneyFields }
+  }
+}
+
+fragment EsimFields on EsimProfile {
+  id
+  iccid
+  activationCode
+  status
+  progress
+  failureReason
+  isTerminal
+  orderId
+  updatedAt
+}
+
+fragment OrderFields on Order {
+  id
+  number
+  type
+  status
+  isTerminal
+  canCancel
+  placedAt
+  updatedAt
+  lines { label detail amount { ...MoneyFields } monthly }
+  dueToday { ...MoneyFields }
+  monthly { ...MoneyFields }
+  tax { ...MoneyFields }
+  discount { ...MoneyFields }
+  delivery { method address { name line1 line2 city state zip } store { id name address hours } }
+  tracking { carrier trackingNumber status }
+  events { status note at }
+  esimProfile { ...EsimFields }
+  details
+}
+
+fragment PortRequestFields on PortRequest {
+  id
+  kind
+  phoneNumber
+  provider
+  holderName
+  status
+  rejectionReason
+  isTerminal
+  createdAt
+  updatedAt
+}
+
+fragment UserErrorFields on UserError {
+  __typename
+  code
+  message
+  ... on ValidationError { issues { field message } }
+  ... on PaymentDeclinedError { declineCode }
+  ... on QuoteExpiredError { quoteId expiredAt }
+  ... on NotEligibleError { reason }
+  ... on InvalidCodeError { codeEntered }
+  ... on OutOfStockError { sku }
+  ... on ServiceUnavailableError { service retryAfterSeconds }
+}

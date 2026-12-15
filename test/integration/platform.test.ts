@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { CARD, key, makeApp } from './helpers';
+
+describe('API protections', () => {
+  afterEach(() => {
+    delete process.env.RATE_LIMIT_MAX;
+  });
+
+  it('rejects queries deeper than the depth limit (default 10)', async () => {
+    const app = makeApp();
+    const seven = `{ me { orders { edges { node { payment { paymentMethod { id } } } } } } }`;
+    expect((await app.gql(seven)).errors).toBeUndefined();
+    process.env.GRAPHQL_MAX_DEPTH = '5';
+    const strict = makeApp();
+    const r = await strict.gql(seven);
+    expect(r.errors?.[0].message).toMatch(/depth/i);
+    // Fragments are flattened, so hiding depth inside them does not help.
+    const viaFragment = await strict.gql(`{ me { ...O } } fragment O on Customer { orders { edges { node { payment { paymentMethod { id } } } } } }`);
+    expect(viaFragment.errors?.[0].message).toMatch(/depth/i);
+    delete process.env.GRAPHQL_MAX_DEPTH;
+  });
+
+  it('blocks alias flooding', async () => {
+    const app = makeApp();
+    const aliases = Array.from({ length: 30 }, (_, i) => `p${i}: plans { id }`).join(' ');
+    const r = await app.gql(`{ ${aliases} }`);
+    expect(r.errors?.[0].message).toMatch(/[Aa]liases/);
+  });
+
+  it('rejects queries that cost too much', async () => {
+    process.env.GRAPHQL_MAX_COST = '20';
+    const app = makeApp();
+    const cheap = await app.gql(`{ plans { id name } }`);
+    expect(cheap.errors).toBeUndefined();
+    const pricey = await app.gql(`{ devices { id name blurb specs colors { id name hex } variants { sku price { cents formatted } stock inStock } } addOns { id name price { formatted } } }`);
+    expect(pricey.errors?.[0].message).toMatch(/cost/i);
+    delete process.env.GRAPHQL_MAX_COST;
+  });
+
+  it('answers 429 with Retry-After once an IP exceeds the limit', async () => {
+    process.env.RATE_LIMIT_MAX = '5';
+    const app = makeApp();
+    const statuses: number[] = [];
+    let last: Headers | undefined;
+    for (let i = 0; i < 7; i++) {
+      const r = await app.gql(`{ __typename }`, {}, undefined, { 'x-forwarded-for': '203.0.113.9' });
+      statuses.push(r.status);
+      last = r.headers;
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 429, 429]);
+    expect(Number(last!.get('retry-after'))).toBeGreaterThan(0);
+    const otherIp = await app.gql(`{ __typename }`, {}, undefined, { 'x-forwarded-for': '203.0.113.10' });
+    expect(otherIp.status).toBe(200);
+    expect(otherIp.headers.get('ratelimit-remaining')).toBe('4');
+  });
+
+  it('sends CORS headers only for the frontends and localhost', async () => {
+    const app = makeApp();
+    const preflight = (origin: string) =>
+      app.yoga.fetch('http://test/api/graphql', { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,authorization' } });
+    expect((await preflight('https://muzz56.github.io')).headers.get('access-control-allow-origin')).toBe('https://muzz56.github.io');
+    expect((await preflight('http://localhost:8081')).headers.get('access-control-allow-origin')).toBe('http://localhost:8081');
+    expect((await preflight('https://evil.example')).headers.get('access-control-allow-origin')).not.toBe('https://evil.example');
+  });
+
+  it('masks unexpected errors but keeps typed ones', async () => {
+    const app = makeApp();
+    const r = await app.gql(`{ order(id: "x") { id } }`);
+    expect(r.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('reports health and breaker states', async () => {
+    const app = makeApp();
+    const r = await app.ok(`{ health { ok database services { service breaker timeoutMs retries } } }`);
+    expect(r.health.ok).toBe(true);
+    expect(r.health.services).toHaveLength(5);
+  });
+
+  it('serves the GraphiQL playground on GET', async () => {
+    const app = makeApp();
+    const res = await app.yoga.fetch('http://test/api/graphql', { headers: { accept: 'text/html' } });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('Nimbus API');
+  });
+});
+
+describe('subscriptions over SSE', () => {
+  it('streams order status until COMPLETED, then closes', async () => {
+    const app = makeApp();
+    const s = await app.signIn();
+    const q = (await app.ok(`mutation { startActivation(input: { planId: "drizzle" }) { ... on Quote { id } } }`, {}, s.token)).startActivation.id;
+    await app.ok(`mutation($q: ID!) { selectSim(input: { quoteId: $q, option: ESIM }) { __typename } }`, { q }, s.token);
+    const pm = (await app.ok(`mutation($c: TestCardInput!) { addPaymentMethod(input: { card: $c }) { ... on PaymentMethod { id } } }`, { c: CARD() }, s.token)).addPaymentMethod.id;
+    await app.ok(`mutation($q: ID!, $p: ID!) { setQuotePaymentMethod(input: { quoteId: $q, paymentMethodId: $p }) { __typename } }`, { q, p: pm }, s.token);
+    const order = (await app.ok(`mutation($q: ID!, $k: String!) { submitActivation(input: { quoteId: $q, idempotencyKey: $k }) { ... on Order { id } } }`, { q, k: key() }, s.token)).submitActivation;
+
+    const res = await app.yoga.fetch('http://test/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream', authorization: `Bearer ${s.token}` },
+      body: JSON.stringify({ query: `subscription($id: ID!) { orderUpdated(orderId: $id) { status esimProfile { status } } }`, variables: { id: order.id } }),
+    });
+    expect(res.headers.get('content-type')).toMatch(/text\/event-stream/);
+    const text = await res.text(); // the stream ends at a terminal state
+    const events = text
+      .split('\n')
+      .filter((l) => l.startsWith('data:') && l.slice(5).trim())
+      .map((l) => JSON.parse(l.slice(5)))
+      .filter((p) => p.data)
+      .map((p) => p.data.orderUpdated.status);
+    expect(events[0]).toBe('PROCESSING');
+    expect(events.at(-1)).toBe('COMPLETED');
+  });
+
+  it('requires authentication', async () => {
+    const app = makeApp();
+    const res = await app.yoga.fetch('http://test/api/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify({ query: `subscription { orderUpdated(orderId: "x") { status } }` }),
+    });
+    expect(await res.text()).toContain('UNAUTHENTICATED');
+  });
+});

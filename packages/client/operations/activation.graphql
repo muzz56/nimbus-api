@@ -1,0 +1,77 @@
+mutation StartActivation($input: StartActivationInput!) {
+  startActivation(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+query Quote($id: ID!) {
+  quote(id: $id) { ...QuoteFields order { ...OrderFields } }
+}
+
+query OpenQuote {
+  me { id openQuote { ...QuoteFields } }
+}
+
+mutation SelectSim($input: SelectSimInput!) {
+  selectSim(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation SetShippingAddress($input: ShippingInput!) {
+  setShippingAddress(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation ApplyPromoCode($input: QuotePromoInput!) {
+  applyPromoCode(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation RemovePromoCode($quoteId: ID!) {
+  removePromoCode(quoteId: $quoteId) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation AddPaymentMethod($input: AddPaymentMethodInput!) {
+  addPaymentMethod(input: $input) {
+    ... on PaymentMethod { ...PaymentMethodFields }
+    ...UserErrorFields
+  }
+}
+
+mutation SetQuotePaymentMethod($input: QuotePaymentInput!) {
+  setQuotePaymentMethod(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation RenewQuote($quoteId: ID!) {
+  renewQuote(quoteId: $quoteId) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation SubmitActivation($input: SubmitActivationInput!) {
+  submitActivation(input: $input) {
+    ... on Order { ...OrderFields }
+    ...UserErrorFields
+  }
+}
+
+mutation RetryEsimInstall($orderId: ID!) {
+  retryEsimInstall(orderId: $orderId) {
+    ... on EsimProfile { ...EsimFields }
+    ...UserErrorFields
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run vercel-build",
+  "outputDirectory": "public",
+  "functions": {
+    "api/graphql.ts": { "maxDuration": 60 },
+    "api/health.ts": { "maxDuration": 10 },
+    "api/mock.ts": { "maxDuration": 30 }
+  },
+  "rewrites": [{ "source": "/api/mock/:path*", "destination": "/api/mock?path=:path*" }],
+  "redirects": [{ "source": "/", "destination": "/api/graphql", "permanent": false }]
+}

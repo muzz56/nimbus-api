@@ -1,0 +1,595 @@
+// Nimbus API data model. Every brand, person and record here is fictional.
+//
+// Two groups of tables live in one database for the demo:
+//   1. Gateway domain tables (Customer, Account, Order, ...) owned by the GraphQL gateway.
+//   2. svc_* tables owned by the mock downstream services (payments, esim, porting,
+//      inventory, notifications). The gateway never reads these directly: it only talks
+//      to the services through adapters, as it would to real, separately deployed systems.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- identity
+
+model Customer {
+  id            String   @id @default(cuid())
+  email         String   @unique
+  name          String
+  phone         String?
+  referralCode  String   @unique
+  isDemo        Boolean  @default(false)
+  /// Per-customer fault injection for the mock services, e.g. {"payments":"DOWN"}.
+  demoFaults    Json     @default("{}")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  account        Account?
+  refreshTokens  RefreshToken[]
+  quotes         Quote[]
+  orders         Order[]
+  portRequests   PortRequest[]
+  paymentMethods PaymentMethod[]
+  payments       Payment[]
+  esimProfiles   EsimProfile[]
+  simCards       SimCard[]
+  notifications  Notification[]
+  referralsMade  Referral[]      @relation("referrer")
+  vouchers       Voucher[]
+}
+
+model OtpChallenge {
+  id         String    @id @default(cuid())
+  email      String
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([email, createdAt])
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid())
+  customerId String
+  tokenHash  String    @unique
+  family     String
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  customer   Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([family])
+}
+
+// ---------------------------------------------------------------- catalogue
+
+model Plan {
+  id         String   @id
+  name       String
+  priceCents Int
+  dataGb     Int?
+  minutes    Int?
+  texts      Int?
+  hotspotGb  Int      @default(0)
+  network    String
+  speed      String
+  tagline    String
+  perks      String[]
+  trialDays  Int?
+  popular    Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  active     Boolean  @default(true)
+}
+
+enum AddOnKind {
+  DATA
+  INTL
+  ROAM
+  HOTSPOT
+}
+
+model AddOn {
+  id          String    @id
+  name        String
+  priceCents  Int
+  description String
+  kind        AddOnKind
+  amount      Int
+  unit        String
+  sortOrder   Int       @default(0)
+}
+
+model Device {
+  id          String   @id
+  name        String
+  maker       String
+  blurb       String
+  specs       String[]
+  /// [{ id, name, hex }]
+  colors      Json
+  foldable    Boolean  @default(false)
+  sortOrder   Int      @default(0)
+}
+
+model TradeInModel {
+  id   String @id
+  name String
+}
+
+// ---------------------------------------------------------------- account
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  PAYMENT_DUE
+}
+
+model Account {
+  id            String        @id @default(cuid())
+  customerId    String        @unique
+  accountNumber String        @unique
+  status        AccountStatus @default(ACTIVE)
+  balanceCents  Int           @default(0)
+  autopay       Boolean       @default(false)
+  createdAt     DateTime      @default(now())
+  customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  subscriptions Subscription[]
+  transactions  Transaction[]
+}
+
+enum SubscriptionStatus {
+  PENDING_ACTIVATION
+  ACTIVE
+  SUSPENDED
+  CANCELLED
+}
+
+model Subscription {
+  id            String             @id @default(cuid())
+  accountId     String
+  planId        String
+  pendingPlanId String?
+  phoneNumber   String?
+  status        SubscriptionStatus @default(PENDING_ACTIVATION)
+  cycleStart    DateTime           @default(now())
+  activatedAt   DateTime?
+  simType       String?
+  createdAt     DateTime           @default(now())
+  account       Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  addOns        SubscriptionAddOn[]
+  usage         UsageRecord[]
+
+  @@index([accountId])
+}
+
+model SubscriptionAddOn {
+  id             String       @id @default(cuid())
+  subscriptionId String
+  addOnId        String
+  purchasedAt    DateTime     @default(now())
+  expiresAt      DateTime
+  used           Int          @default(0)
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([subscriptionId])
+}
+
+model UsageRecord {
+  id             String       @id @default(cuid())
+  subscriptionId String
+  date           DateTime     @db.Date
+  dataMb         Int
+  minutes        Int
+  texts          Int
+  hotspotMb      Int          @default(0)
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, date])
+}
+
+enum TransactionKind {
+  PLAN_CHARGE
+  ADD_ON
+  DEVICE
+  TOP_UP
+  VOUCHER
+  PROMO_CREDIT
+  REFERRAL_CREDIT
+  REFUND
+  ADJUSTMENT
+}
+
+/// Account ledger. amountCents > 0 is a charge, < 0 is a credit.
+model Transaction {
+  id          String          @id @default(cuid())
+  accountId   String
+  kind        TransactionKind
+  amountCents Int
+  description String
+  method      String
+  paymentId   String?
+  createdAt   DateTime        @default(now())
+  account     Account         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, createdAt])
+}
+
+// ---------------------------------------------------------------- SIM and eSIM
+
+enum SimCardStatus {
+  AVAILABLE
+  ASSIGNED
+  ACTIVE
+}
+
+model SimCard {
+  id         String        @id @default(cuid())
+  iccid      String        @unique
+  status     SimCardStatus @default(AVAILABLE)
+  customerId String?
+  customer   Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+}
+
+enum EsimStatus {
+  REQUESTED
+  DOWNLOADING
+  INSTALLED
+  FAILED
+}
+
+model EsimProfile {
+  id             String     @id @default(cuid())
+  customerId     String
+  orderId        String?
+  iccid          String
+  activationCode String
+  status         EsimStatus @default(REQUESTED)
+  failureReason  String?
+  providerJobId  String
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  customer       Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+// ---------------------------------------------------------------- checkout and orders
+
+enum QuoteStatus {
+  OPEN
+  SUBMITTED
+  EXPIRED
+}
+
+/// A resumable activation checkout. Expires after inactivity.
+model Quote {
+  id              String      @id @default(cuid())
+  customerId      String?
+  planId          String
+  simOption       String?
+  iccid           String?
+  shippingAddress Json?
+  paymentMethodId String?
+  promoCode       String?
+  status          QuoteStatus @default(OPEN)
+  orderId         String?
+  expiresAt       DateTime
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  customer        Customer?   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+enum OrderType {
+  ACTIVATION
+  UPGRADE
+  ADD_ON
+}
+
+enum OrderStatus {
+  PLACED
+  PROCESSING
+  SHIPPED
+  READY_FOR_PICKUP
+  DELIVERED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model Order {
+  id              String       @id @default(cuid())
+  number          String       @unique
+  customerId      String
+  type            OrderType
+  status          OrderStatus  @default(PLACED)
+  /// [{ label, detail, amountCents, monthly }]
+  lines           Json
+  dueTodayCents   Int
+  monthlyCents    Int
+  taxCents        Int
+  discountCents   Int          @default(0)
+  idempotencyKey  String
+  paymentId       String?
+  shipmentId      String?
+  delivery        Json?
+  details         Json         @default("{}")
+  placedAt        DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  customer        Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  events          OrderEvent[]
+
+  @@unique([customerId, idempotencyKey])
+  @@index([customerId, placedAt])
+}
+
+model OrderEvent {
+  id      String      @id @default(cuid())
+  orderId String
+  status  OrderStatus
+  note    String
+  at      DateTime    @default(now())
+  order   Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, status])
+}
+
+// ---------------------------------------------------------------- number porting
+
+enum PortKind {
+  MOBILE
+  LANDLINE
+}
+
+enum PortStatus {
+  SUBMITTED
+  VALIDATING
+  APPROVED
+  SCHEDULED
+  COMPLETED
+  REJECTED
+}
+
+model PortRequest {
+  id              String     @id @default(cuid())
+  customerId      String
+  kind            PortKind
+  phoneNumber     String
+  provider        String
+  accountNumber   String
+  holderName      String
+  status          PortStatus @default(SUBMITTED)
+  rejectionReason String?
+  providerJobId   String
+  subscriptionId  String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  customer        Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+// ---------------------------------------------------------------- payments
+
+model PaymentMethod {
+  id         String   @id @default(cuid())
+  customerId String
+  token      String   @unique
+  brand      String
+  last4      String
+  expMonth   Int
+  expYear    Int
+  holderName String
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+enum PaymentStatus {
+  SUCCEEDED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+model Payment {
+  id               String        @id @default(cuid())
+  customerId       String
+  paymentMethodId  String?
+  amountCents      Int
+  refundedCents    Int           @default(0)
+  status           PaymentStatus
+  providerChargeId String
+  description      String
+  idempotencyKey   String?
+  createdAt        DateTime      @default(now())
+  customer         Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, idempotencyKey])
+}
+
+// ---------------------------------------------------------------- promos, vouchers, referrals
+
+enum PromoKind {
+  PERCENT
+  AMOUNT
+  FREE_SIM
+  VOUCHER
+}
+
+model Promo {
+  id         String    @id @default(cuid())
+  code       String    @unique
+  kind       PromoKind
+  value      Int
+  label      String
+  checkout   Boolean   @default(true)
+  expiresAt  DateTime?
+}
+
+model Voucher {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  amountCents Int
+  redeemedBy  String?
+  redeemedAt  DateTime?
+  expiresAt   DateTime?
+  customer    Customer? @relation(fields: [redeemedBy], references: [id], onDelete: SetNull)
+}
+
+enum ReferralStatus {
+  INVITED
+  JOINED
+  REWARDED
+}
+
+model Referral {
+  id           String         @id @default(cuid())
+  referrerId   String
+  refereeEmail String
+  status       ReferralStatus @default(INVITED)
+  createdAt    DateTime       @default(now())
+  referrer     Customer       @relation("referrer", fields: [referrerId], references: [id], onDelete: Cascade)
+
+  @@unique([referrerId, refereeEmail])
+}
+
+// ---------------------------------------------------------------- notifications
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  PUSH
+  IN_APP
+}
+
+model Notification {
+  id                String              @id @default(cuid())
+  customerId        String
+  channel           NotificationChannel
+  title             String
+  body              String
+  providerMessageId String?
+  readAt            DateTime?
+  createdAt         DateTime            @default(now())
+  customer          Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, createdAt])
+}
+
+// ---------------------------------------------------------------- platform
+
+model RateLimitBucket {
+  key         String   @id
+  windowStart DateTime
+  count       Int
+}
+
+// ================================================================ mock downstream services
+// Owned by src/services/*. Treat as other teams' databases.
+
+model SvcPaymentToken {
+  token      String   @id
+  brand      String
+  last4      String
+  expMonth   Int
+  expYear    Int
+  /// Behaviour of the fictional test card: OK, DECLINE, FLAKY.
+  behaviour  String
+  createdAt  DateTime @default(now())
+
+  @@map("svc_payments_token")
+}
+
+model SvcPaymentCharge {
+  id             String   @id
+  token          String
+  amountCents    Int
+  refundedCents  Int      @default(0)
+  description    String
+  createdAt      DateTime @default(now())
+
+  @@map("svc_payments_charge")
+}
+
+/// Stored responses, so a retried request with the same key returns the first result.
+model SvcIdempotencyRecord {
+  key        String   @id
+  status     Int
+  body       Json
+  attempts   Int      @default(1)
+  createdAt  DateTime @default(now())
+
+  @@map("svc_idempotency")
+}
+
+model SvcEsimJob {
+  id             String   @id
+  iccid          String
+  activationCode String
+  outcome        String
+  failureReason  String?
+  createdAt      DateTime @default(now())
+
+  @@map("svc_esim_job")
+}
+
+model SvcPortJob {
+  id             String   @id
+  kind           String
+  phoneNumber    String
+  outcome        String
+  rejectReason   String?
+  createdAt      DateTime @default(now())
+
+  @@map("svc_porting_job")
+}
+
+model SvcInventorySku {
+  sku         String @id
+  deviceId    String
+  colorId     String
+  storageGb   Int
+  priceCents  Int
+  stock       Int
+
+  @@index([deviceId])
+  @@map("svc_inventory_sku")
+}
+
+model SvcTradeInPrice {
+  modelId     String @id
+  valueCents  Int
+
+  @@map("svc_inventory_tradein")
+}
+
+model SvcShipment {
+  id        String   @id
+  kind      String
+  createdAt DateTime @default(now())
+
+  @@map("svc_inventory_shipment")
+}
+
+model SvcNotification {
+  id        String   @id
+  channel   String
+  recipient String
+  template  String
+  payload   Json
+  createdAt DateTime @default(now())
+
+  @@map("svc_notifications_outbox")
+}

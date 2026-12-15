@@ -1,0 +1,128 @@
+query Me {
+  me {
+    id
+    email
+    name
+    phone
+    isDemo
+    unreadNotificationCount
+    paymentMethods { ...PaymentMethodFields }
+    account {
+      id
+      accountNumber
+      status
+      autopay
+      balance { ...MoneyFields }
+      subscriptions {
+        id
+        phoneNumber
+        status
+        simType
+        cycleStart
+        cycleEnd
+        daysLeftInCycle
+        activatedAt
+        plan { ...PlanFields }
+        pendingPlan { id name price { ...MoneyFields } }
+        usage {
+          data { used allowance unit percentUsed }
+          minutes { used allowance unit percentUsed }
+          texts { used allowance unit percentUsed }
+          hotspot { used allowance unit percentUsed }
+        }
+        addOns { id purchasedAt expiresAt used addOn { id name kind amount unit } }
+      }
+    }
+    demoFaults { service mode }
+  }
+}
+
+query UsageHistory($days: Int) {
+  me { id account { id subscriptions { id usageHistory(days: $days) { date dataGb minutes texts } } } }
+}
+
+query Transactions($first: Int, $after: String) {
+  me {
+    id
+    account {
+      id
+      transactions(first: $first, after: $after) {
+        edges { cursor node { id kind description method createdAt amount { ...MoneyFields } } }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}
+
+query Notifications($unreadOnly: Boolean) {
+  me { id unreadNotificationCount notifications(unreadOnly: $unreadOnly) { id channel title body read createdAt } }
+}
+
+query Referral {
+  me { id referral { code shareUrl invited joined creditEarned { ...MoneyFields } referrals { id email status createdAt } } }
+}
+
+mutation PurchaseAddOn($input: PurchaseAddOnInput!) {
+  purchaseAddOn(input: $input) {
+    ... on Order { ...OrderFields }
+    ...UserErrorFields
+  }
+}
+
+mutation SetAutopay($enabled: Boolean!, $paymentMethodId: ID) {
+  setAutopay(enabled: $enabled, paymentMethodId: $paymentMethodId) { id autopay }
+}
+
+mutation AddFunds($input: AddFundsInput!) {
+  addFunds(input: $input) {
+    ... on Payment { id status amount { ...MoneyFields } createdAt }
+    ...UserErrorFields
+  }
+}
+
+mutation RedeemVoucher($code: String!) {
+  redeemVoucher(code: $code) {
+    ... on Account { id status balance { ...MoneyFields } }
+    ...UserErrorFields
+  }
+}
+
+mutation ChangePlan($input: ChangePlanInput!) {
+  changePlan(input: $input) { id plan { id name } pendingPlan { id name } }
+}
+
+mutation CancelPendingPlanChange($subscriptionId: ID!) {
+  cancelPendingPlanChange(subscriptionId: $subscriptionId) { id pendingPlan { id } }
+}
+
+mutation SetDefaultPaymentMethod($id: ID!) {
+  setDefaultPaymentMethod(id: $id) { ...PaymentMethodFields }
+}
+
+mutation RemovePaymentMethod($id: ID!) {
+  removePaymentMethod(id: $id)
+}
+
+mutation InviteFriend($email: String!) {
+  inviteFriend(email: $email) { id email status createdAt }
+}
+
+mutation MarkNotificationsRead($ids: [ID!]) {
+  markNotificationsRead(ids: $ids)
+}
+
+mutation UpdateProfile($input: UpdateProfileInput!) {
+  updateProfile(input: $input) { id name phone }
+}
+
+mutation ResetDemoData {
+  resetDemoData { id }
+}
+
+mutation SetServiceFault($service: ServiceName!, $mode: FaultMode!) {
+  setServiceFault(service: $service, mode: $mode) { service mode }
+}
+
+query ServiceHealth {
+  serviceHealth { service breaker consecutiveFailures retryAfterSeconds }
+}

@@ -1,0 +1,37 @@
+query UpgradeEligibility {
+  upgradeEligibility {
+    eligible
+    reason
+    subscriptionId
+    currentPlan { ...PlanFields }
+    devicePaymentsLeft { ...MoneyFields }
+  }
+}
+
+query TradeInQuote($input: TradeInInput!) {
+  tradeInQuote(input: $input) {
+    ... on TradeInQuote { id condition expiresAt credit { ...MoneyFields } model { id name } }
+    ...UserErrorFields
+  }
+}
+
+query FinancingQuote($input: FinancingInput!) {
+  financingQuote(input: $input) {
+    sku
+    months
+    aprPercent
+    devicePrice { ...MoneyFields }
+    downPayment { ...MoneyFields }
+    tradeInCredit { ...MoneyFields }
+    financedAmount { ...MoneyFields }
+    monthlyPayment { ...MoneyFields }
+    dueToday { ...MoneyFields }
+  }
+}
+
+mutation PlaceUpgradeOrder($input: PlaceUpgradeOrderInput!) {
+  placeUpgradeOrder(input: $input) {
+    ... on Order { ...OrderFields }
+    ...UserErrorFields
+  }
+}

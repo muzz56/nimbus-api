@@ -1,0 +1,29 @@
+query Order($id: ID!) {
+  order(id: $id) { ...OrderFields }
+}
+
+query EsimProfile($id: ID!) {
+  esimProfile(id: $id) { ...EsimFields }
+}
+
+query Orders($first: Int, $after: String, $type: OrderType) {
+  me {
+    id
+    orders(first: $first, after: $after, type: $type) {
+      edges { cursor node { ...OrderFields } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}
+
+mutation CancelOrder($orderId: ID!) {
+  cancelOrder(orderId: $orderId) { ...OrderFields }
+}
+
+subscription OrderUpdated($orderId: ID!) {
+  orderUpdated(orderId: $orderId) { ...OrderFields }
+}
+
+subscription EsimProfileUpdated($profileId: ID!) {
+  esimProfileUpdated(profileId: $profileId) { ...EsimFields }
+}

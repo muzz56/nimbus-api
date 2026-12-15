@@ -1,0 +1,30 @@
+query DemoUsers {
+  demoUsers { email name description }
+}
+
+mutation RequestSignInCode($email: String!) {
+  requestSignInCode(email: $email) { email expiresAt demoCode }
+}
+
+mutation VerifySignInCode($email: String!, $code: String!, $name: String) {
+  verifySignInCode(email: $email, code: $code, name: $name) {
+    __typename
+    ... on AuthPayload {
+      accessToken
+      refreshToken
+      accessTokenExpiresAt
+      isNewCustomer
+      customer { id email name }
+    }
+    ... on InvalidSignInCodeError { code message attemptsLeft }
+    ... on ValidationError { message issues { field message } }
+  }
+}
+
+mutation RefreshSession($refreshToken: String!) {
+  refreshSession(refreshToken: $refreshToken) { accessToken refreshToken accessTokenExpiresAt }
+}
+
+mutation SignOut($refreshToken: String!) {
+  signOut(refreshToken: $refreshToken)
+}

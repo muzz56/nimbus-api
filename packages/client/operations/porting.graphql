@@ -1,0 +1,23 @@
+query PortProviders {
+  mobileProviders
+  landlineProviders
+}
+
+query PortEligibility($phoneNumber: String!, $kind: PortKind) {
+  portEligibility(phoneNumber: $phoneNumber, kind: $kind) { phoneNumber eligible reason }
+}
+
+mutation SubmitPortRequest($input: SubmitPortRequestInput!) {
+  submitPortRequest(input: $input) {
+    ... on PortRequest { ...PortRequestFields }
+    ...UserErrorFields
+  }
+}
+
+query PortRequest($id: ID!) {
+  portRequest(id: $id) { ...PortRequestFields }
+}
+
+subscription PortRequestUpdated($portRequestId: ID!) {
+  portRequestUpdated(portRequestId: $portRequestId) { ...PortRequestFields }
+}

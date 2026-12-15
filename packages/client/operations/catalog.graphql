@@ -1,0 +1,46 @@
+query Plans {
+  plans { ...PlanFields }
+}
+
+query AddOns {
+  addOns { id name description kind amount unit price { ...MoneyFields } }
+}
+
+query Devices($maker: String) {
+  devices(maker: $maker) {
+    id
+    name
+    maker
+    blurb
+    specs
+    foldable
+    colors { id name hex }
+    fromPrice { ...MoneyFields }
+    variants { sku colorId storageGb storageLabel price { ...MoneyFields } inStock }
+  }
+}
+
+query UpgradeOptions {
+  tradeInModels { id name }
+  stores { id name address hours }
+}
+
+query CheckDevice($imei: String!) {
+  checkDevice(imei: $imei) { imei model compatible esimCapable reason }
+}
+
+query CheckSim($iccid: String!) {
+  checkSim(iccid: $iccid) { iccid valid available message }
+}
+
+query CheckPromo($code: String!, $quoteId: ID) {
+  checkPromo(code: $code, quoteId: $quoteId) { code valid label reason }
+}
+
+query AvailableNumbers($areaCode: String!) {
+  availableNumbers(areaCode: $areaCode)
+}
+
+query TestCards {
+  testCards { number label }
+}
