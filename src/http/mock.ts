@@ -1,7 +1,7 @@
 import { getConfig } from '../config';
 import { getPrisma } from '../db';
 import type { ServiceName } from '../errors';
-import { corsFor } from '../plugins/cors';
+import { corsHeaders as corsHeaders_ } from '../plugins/cors';
 import { SERVICES } from '../services';
 import { internalServiceKey } from '../transport/http';
 import type { HttpMethod } from '../transport/types';
@@ -13,12 +13,7 @@ import type { HttpMethod } from '../transport/types';
  * the card. Every other route needs the gateway's internal service key.
  */
 export async function handleMock(request: Request, rest: string) {
-  const cors = corsFor(request);
-  const corsHeaders: Record<string, string> = {
-    'access-control-allow-origin': cors.origin,
-    'access-control-allow-headers': 'content-type, idempotency-key',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
-  };
+  const corsHeaders = corsHeaders_(request);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders });
 
   const [service, ...pathParts] = rest.split('/');

@@ -1,7 +1,11 @@
+import type { Plugin } from 'graphql-yoga';
 import { getConfig } from '../config';
 
 /** The two frontends (GitHub Pages and Vercel), plus any localhost port for development. */
 export const DEFAULT_ORIGINS = ['https://muzz56.github.io', 'https://muzz56.vercel.app'];
+
+const ALLOWED_HEADERS = 'content-type, authorization, x-request-id, idempotency-key, accept, apollo-require-preflight, x-apollo-operation-name';
+const EXPOSED_HEADERS = 'x-request-id, ratelimit-limit, ratelimit-remaining, ratelimit-reset, retry-after';
 
 export function isAllowedOrigin(origin: string | null) {
   if (!origin) return false;
@@ -9,15 +13,37 @@ export function isAllowedOrigin(origin: string | null) {
   return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
 }
 
-/** Yoga CORS option. Unknown origins get no Access-Control-Allow-Origin header. */
-export function corsFor(request: Request) {
+/**
+ * CORS response headers for a request. Allowed origins are echoed back. Anything else gets no
+ * Access-Control-Allow-Origin at all, never the string "null", which sandboxed iframes and
+ * file:// pages send as their origin. Vary: Origin keeps shared caches from mixing the two.
+ */
+export function corsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('origin');
+  if (!isAllowedOrigin(origin)) return { vary: 'Origin' };
   return {
-    origin: isAllowedOrigin(origin) ? origin! : 'null',
-    credentials: false,
-    allowedHeaders: ['content-type', 'authorization', 'x-request-id', 'idempotency-key', 'accept', 'apollo-require-preflight', 'x-apollo-operation-name'],
-    exposedHeaders: ['x-request-id', 'ratelimit-limit', 'ratelimit-remaining', 'ratelimit-reset', 'retry-after'],
-    methods: ['GET', 'POST', 'OPTIONS'],
-    maxAge: 86400,
+    'access-control-allow-origin': origin!,
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': ALLOWED_HEADERS,
+    'access-control-expose-headers': EXPOSED_HEADERS,
+    'access-control-max-age': '86400',
+    vary: 'Origin',
+  };
+}
+
+/**
+ * Yoga plugin used in place of Yoga's built-in CORS (its bundled server answers unknown
+ * origins with "null"). Listed first, so preflights skip rate limiting and 429s still carry
+ * CORS headers that let the browser read Retry-After.
+ */
+export function useCors(): Plugin {
+  return {
+    onRequest({ request, endResponse, fetchAPI }) {
+      if (request.method === 'OPTIONS') endResponse(new fetchAPI.Response(null, { status: 204, headers: corsHeaders(request) }));
+    },
+    onResponse({ request, response }) {
+      if (request.method === 'OPTIONS') return;
+      for (const [k, v] of Object.entries(corsHeaders(request))) response.headers.set(k, v);
+    },
   };
 }

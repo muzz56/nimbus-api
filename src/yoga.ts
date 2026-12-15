@@ -11,7 +11,7 @@ import { buildContext, type GraphQLContext } from './graphql/context';
 import { resolvers } from './graphql/resolvers';
 import { typeDefs } from './graphql/typeDefs';
 import { logger } from './logger';
-import { corsFor } from './plugins/cors';
+import { useCors } from './plugins/cors';
 import { useOperationLogging } from './plugins/logging';
 import { useRateLimit } from './plugins/rate-limit';
 import { PostgresRateLimiter, type RateLimiter } from './plugins/rate-limiter';
@@ -56,7 +56,8 @@ export function buildYoga(opts: YogaOptions = {}): YogaServerInstance<Record<str
     graphqlEndpoint: '/api/graphql',
     landingPage: false,
     graphiql: { title: 'Nimbus API', defaultQuery: PLAYGROUND_QUERY, shouldPersistHeaders: true },
-    cors: (request) => corsFor(request),
+    // CORS is handled by useCors() below.
+    cors: false,
     context: async (initial) => ({ ...initial, ...(await buildContext(deps, initial)) }),
     logging: {
       debug: (...a) => logger.debug(a.map(String).join(' ')),
@@ -67,6 +68,7 @@ export function buildYoga(opts: YogaOptions = {}): YogaServerInstance<Record<str
     // Unexpected errors are masked (message "Unexpected error.") and logged with a request id.
     maskedErrors: { isDev: !config.isProduction },
     plugins: [
+      useCors(),
       useRateLimit(deps.rateLimiter),
       maxTokensPlugin({ n: 3000 }),
       maxDepthPlugin({ n: config.graphqlMaxDepth, ignoreIntrospection: true, flattenFragments: true }),

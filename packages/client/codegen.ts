@@ -6,7 +6,7 @@ import type { CodegenConfig } from '@graphql-codegen/cli';
  *
  * Frontends can copy this file and point `schema` at either:
  *   - the published SDL: https://raw.githubusercontent.com/muzz56/nimbus-api/main/packages/client/schema.graphql
- *   - or the live endpoint (introspection): https://<deployment>/api/graphql
+ *   - or the live endpoint (introspection): https://nimbus-api-omega.vercel.app/api/graphql
  */
 const config: CodegenConfig = {
   schema: './schema.graphql',

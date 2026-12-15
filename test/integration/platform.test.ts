@@ -43,12 +43,15 @@ describe('API protections', () => {
     const statuses: number[] = [];
     let last: Headers | undefined;
     for (let i = 0; i < 7; i++) {
-      const r = await app.gql(`{ __typename }`, {}, undefined, { 'x-forwarded-for': '203.0.113.9' });
+      const r = await app.gql(`{ __typename }`, {}, undefined, { 'x-forwarded-for': '203.0.113.9', origin: 'https://muzz56.github.io' });
       statuses.push(r.status);
       last = r.headers;
     }
     expect(statuses).toEqual([200, 200, 200, 200, 200, 429, 429]);
     expect(Number(last!.get('retry-after'))).toBeGreaterThan(0);
+    // The 429 carries CORS headers, so a browser app can read Retry-After.
+    expect(last!.get('access-control-allow-origin')).toBe('https://muzz56.github.io');
+    expect(last!.get('access-control-expose-headers')).toContain('retry-after');
     const otherIp = await app.gql(`{ __typename }`, {}, undefined, { 'x-forwarded-for': '203.0.113.10' });
     expect(otherIp.status).toBe(200);
     expect(otherIp.headers.get('ratelimit-remaining')).toBe('4');
@@ -60,7 +63,10 @@ describe('API protections', () => {
       app.yoga.fetch('http://test/api/graphql', { method: 'OPTIONS', headers: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,authorization' } });
     expect((await preflight('https://muzz56.github.io')).headers.get('access-control-allow-origin')).toBe('https://muzz56.github.io');
     expect((await preflight('http://localhost:8081')).headers.get('access-control-allow-origin')).toBe('http://localhost:8081');
-    expect((await preflight('https://evil.example')).headers.get('access-control-allow-origin')).not.toBe('https://evil.example');
+    expect((await preflight('https://muzz56.vercel.app')).headers.get('vary')).toMatch(/origin/i);
+    // Unknown origins get no header at all; the string "null" would admit sandboxed iframes.
+    expect((await preflight('https://evil.example')).headers.get('access-control-allow-origin')).toBeNull();
+    expect((await preflight('null')).headers.get('access-control-allow-origin')).toBeNull();
   });
 
   it('masks unexpected errors but keeps typed ones', async () => {
