@@ -3,7 +3,7 @@
   "buildCommand": "npm run vercel-build",
   "outputDirectory": "public",
   "functions": {
-    "api/graphql.ts": { "maxDuration": 60 },
+    "api/graphql.ts": { "maxDuration": 120 },
     "api/health.ts": { "maxDuration": 10 },
     "api/mock.ts": { "maxDuration": 30 }
   },

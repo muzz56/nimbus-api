@@ -27,6 +27,10 @@ model Customer {
   isDemo        Boolean  @default(false)
   /// Per-customer fault injection for the mock services, e.g. {"payments":"DOWN"}.
   demoFaults    Json     @default("{}")
+  /// Set on a per-visitor demo sandbox: the seeded demo account it was copied from.
+  templateEmail String?
+  /// Demo data only: when this customer and everything they own is deleted.
+  expiresAt     DateTime?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -42,6 +46,9 @@ model Customer {
   notifications  Notification[]
   referralsMade  Referral[]      @relation("referrer")
   vouchers       Voucher[]
+  voucherRedemptions VoucherRedemption[]
+
+  @@index([expiresAt])
 }
 
 model OtpChallenge {
@@ -144,6 +151,7 @@ model Account {
   customer      Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
   subscriptions Subscription[]
   transactions  Transaction[]
+  promos        AccountPromo[]
 }
 
 enum SubscriptionStatus {
@@ -163,6 +171,11 @@ model Subscription {
   cycleStart    DateTime           @default(now())
   activatedAt   DateTime?
   simType       String?
+  /// The phone on this line: inventory SKU, when it arrived, and any 0% APR financing.
+  deviceSku          String?
+  deviceSince        DateTime?
+  deviceMonthlyCents Int?
+  deviceMonths       Int?
   createdAt     DateTime           @default(now())
   account       Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
   addOns        SubscriptionAddOn[]
@@ -280,6 +293,11 @@ model Quote {
   shippingAddress Json?
   paymentMethodId String?
   promoCode       String?
+  /// A number chosen from availableNumbers.
+  phoneNumber     String?
+  /// A phone bought with the activation.
+  deviceSku       String?
+  deviceFinancing Boolean     @default(false)
   status          QuoteStatus @default(OPEN)
   orderId         String?
   expiresAt       DateTime
@@ -442,10 +460,36 @@ model Voucher {
   id          String    @id @default(cuid())
   code        String    @unique
   amountCents Int
+  /// Demo codes: every customer may redeem once (tracked in VoucherRedemption).
+  perCustomer Boolean   @default(false)
   redeemedBy  String?
   redeemedAt  DateTime?
   expiresAt   DateTime?
   customer    Customer? @relation(fields: [redeemedBy], references: [id], onDelete: SetNull)
+  redemptions VoucherRedemption[]
+}
+
+model VoucherRedemption {
+  id         String   @id @default(cuid())
+  voucherId  String
+  customerId String
+  createdAt  DateTime @default(now())
+  voucher    Voucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([voucherId, customerId])
+}
+
+/// A promo code applied to an account (not a checkout). Once per account per code.
+model AccountPromo {
+  id          String   @id @default(cuid())
+  accountId   String
+  code        String
+  creditCents Int
+  createdAt   DateTime @default(now())
+  account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, code])
 }
 
 enum ReferralStatus {

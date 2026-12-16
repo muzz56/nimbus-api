@@ -55,6 +55,8 @@ export async function buildContext(deps: AppDeps, initial: YogaInitialContext): 
   if (token) {
     const claims = await verifyAccessToken(token);
     if (claims) customer = await deps.db.customer.findUnique({ where: { id: claims.sub } });
+    // An expired demo sandbox is gone as far as clients are concerned, even before cleanup deletes it.
+    if (customer?.expiresAt && customer.expiresAt < new Date()) customer = null;
   }
   const log = logger.child({ requestId, customerId: customer?.id });
   const adapters = createAdapters(deps.clients, {

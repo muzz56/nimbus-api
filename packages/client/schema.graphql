@@ -13,6 +13,11 @@ schema {
 
 type Account {
   accountNumber: String!
+
+  """
+  Promo codes applied to this account with applyAccountPromo, newest first.
+  """
+  appliedPromos: [AppliedPromo!]!
   autopay: Boolean!
 
   """Positive means money owed; negative means credit on the account."""
@@ -22,6 +27,8 @@ type Account {
   subscriptions: [Subscription!]!
   transactions(after: String, first: Int = 20): TransactionConnection!
 }
+
+union AccountPromoResult = Account | InvalidCodeError | ValidationError
 
 enum AccountStatus {
   ACTIVE
@@ -85,6 +92,15 @@ input AddressInput {
   zip: String!
 }
 
+type AppliedPromo {
+  appliedAt: DateTime!
+  code: String!
+
+  """Credit added to the balance."""
+  credit: Money!
+  label: String!
+}
+
 type AuthPayload {
   accessToken: String!
 
@@ -146,6 +162,11 @@ type Customer {
   phone: String
   portRequests: [PortRequest!]!
   referral: ReferralSummary!
+
+  """
+  Demo data only: when this account and everything in it is deleted. Each sign-in or refresh pushes it back. Null for real accounts.
+  """
+  sandboxExpiresAt: DateTime
   unreadNotificationCount: Int!
 }
 
@@ -194,6 +215,11 @@ type Device {
 type DeviceColor {
   hex: String!
   id: ID!
+
+  """
+  Ids this finish had before the brand-safe rename (e.g. dusk for midnight). SKUs built from them still work.
+  """
+  legacyIds: [ID!]!
   name: String!
 }
 
@@ -209,6 +235,14 @@ enum DeviceCondition {
   CRACKED
   DEAD
   GOOD
+}
+
+type DeviceFinancing {
+  monthlyPayment: Money!
+  monthsLeft: Int!
+
+  """Still to pay: monthlyPayment x monthsLeft."""
+  remaining: Money!
 }
 
 """
@@ -312,6 +346,21 @@ type InvalidSignInCodeError implements UserError {
 """Arbitrary JSON value"""
 scalar JSON
 
+"""The phone on a line."""
+type LineDevice {
+  color: DeviceColor
+  device: Device!
+
+  """Null when the phone is paid off or was bought outright."""
+  financing: DeviceFinancing
+
+  """When it arrived. Null if unknown."""
+  since: DateTime
+  sku: ID!
+  storageGb: Int!
+  storageLabel: String!
+}
+
 type LineItem {
   amount: Money!
   detail: String
@@ -340,6 +389,11 @@ type Mutation {
   Saves a card from a token, or tokenizes a test card through the payments service.
   """
   addPaymentMethod(input: AddPaymentMethodInput!): PaymentMethodResult!
+
+  """
+  Applies a promo code to the account as balance credit, once per code: CLOUD9 ($9), SKYHIGH (20% of the plan), or a checkout code like WELCOME10.
+  """
+  applyAccountPromo(code: String!): AccountPromoResult!
 
   """
   Applies a checkout promo; returns InvalidCodeError with the reason if it does not apply.
@@ -375,7 +429,9 @@ type Mutation {
   """
   purchaseAddOn(input: PurchaseAddOnInput!): OrderResult!
 
-  """Redeems a single-use voucher onto the balance."""
+  """
+  Redeems a voucher onto the balance. Demo codes (GIFT10, GIFT25, ...) work once per customer.
+  """
   redeemVoucher(code: String!): VoucherResult!
 
   """
@@ -395,13 +451,20 @@ type Mutation {
   """Starts email sign-in. In demo mode the response includes the code."""
   requestSignInCode(email: String!): SignInCodeSent!
 
-  """Restores the signed-in customer's data to its seeded state."""
+  """
+  Restores the signed-in customer's data to its seeded state (a demo sandbox gets its fixture back).
+  """
   resetDemoData: Customer!
 
   """
   Requests a fresh eSIM profile for an activation order whose download failed.
   """
   retryEsimInstall(orderId: ID!): EsimResult!
+
+  """
+  Chooses a number from availableNumbers for the new line, or clears the choice.
+  """
+  selectPhoneNumber(input: SelectPhoneNumberInput!): QuoteResult!
 
   """Chooses eSIM, a shipped SIM card, or a SIM the customer already has."""
   selectSim(input: SelectSimInput!): QuoteResult!
@@ -411,6 +474,11 @@ type Mutation {
 
   """Makes a saved card the default."""
   setDefaultPaymentMethod(id: ID!): PaymentMethod!
+
+  """
+  Adds a phone to the activation (paid today or financed), or removes it.
+  """
+  setQuoteDevice(input: QuoteDeviceInput!): QuoteResult!
 
   """Chooses which saved card pays for the activation and future renewals."""
   setQuotePaymentMethod(input: QuotePaymentInput!): QuoteResult!
@@ -691,7 +759,9 @@ type Query {
   """Add-ons a line can buy for the current cycle."""
   addOns: [AddOn!]!
 
-  """Suggested new phone numbers in an area code."""
+  """
+  Up to four free numbers in an area code (from other area codes if it is full). Pass one to startActivation or selectPhoneNumber.
+  """
   availableNumbers(areaCode: String!): [String!]!
 
   """Bring-your-own-phone check by IMEI (15 digits)."""
@@ -702,6 +772,11 @@ type Query {
 
   """Validates a SIM number (ICCID) and whether it is free to use."""
   checkSim(iccid: String!): SimCheck!
+
+  """
+  Demo: SIM card numbers (ICCIDs) from the warehouse pool that are free to use with HAVE_SIM right now.
+  """
+  demoSims(first: Int = 5): [String!]!
 
   """Demo mode only: seeded accounts you can sign in as."""
   demoUsers: [DemoUser!]!
@@ -782,6 +857,11 @@ A resumable activation checkout. It expires after a period of inactivity.
 """
 type Quote {
   createdAt: DateTime!
+
+  """
+  A phone bought with the activation. It ships, so the quote needs a shipping address.
+  """
+  device: QuoteDevice
   expiresAt: DateTime!
   iccid: String
   id: ID!
@@ -790,6 +870,11 @@ type Quote {
   nextStep: CheckoutStep!
   order: Order
   paymentMethod: PaymentMethod
+
+  """
+  The number chosen from availableNumbers. Null means one is assigned at activation.
+  """
+  phoneNumber: String
   plan: Plan!
   pricing: PriceBreakdown!
   promoCode: String
@@ -799,6 +884,29 @@ type Quote {
   simOption: SimOption
   status: QuoteStatus!
   updatedAt: DateTime!
+}
+
+"""A phone bought with an activation."""
+type QuoteDevice {
+  color: DeviceColor
+  device: Device!
+
+  """True: 0% APR monthly payments. False: paid in full today."""
+  financing: Boolean!
+  monthlyPayment: Money
+  months: Int
+  price: Money!
+  sku: ID!
+  storageGb: Int!
+  storageLabel: String!
+}
+
+input QuoteDeviceInput {
+  financing: Boolean = false
+  quoteId: ID!
+
+  """A DeviceVariant sku, or null to remove the phone."""
+  sku: ID
 }
 
 type QuoteExpiredError implements UserError {
@@ -828,8 +936,10 @@ enum QuoteStatus {
 
 """
 Live status over Server-Sent Events (GraphQL over SSE). Each stream emits the current
-state first, then every change, and completes at a terminal state or after about 50 s.
-Clients that cannot hold a connection should poll the matching query instead.
+state first, then every change, and completes at a terminal state or after about 110 s
+(long enough for a shipped or picked-up order in the demo). If a stream completes and the
+last value has isTerminal false, subscribe again. Clients that cannot hold a connection
+should poll the matching query instead.
 (Named Realtime because Subscription is the mobile line type.)
 """
 type Realtime {
@@ -863,6 +973,12 @@ type ReferralSummary {
   joined: Int!
   referrals: [Referral!]!
   shareUrl: String!
+}
+
+input SelectPhoneNumberInput {
+  """A number from availableNumbers, or null to have one assigned."""
+  phoneNumber: String
+  quoteId: ID!
 }
 
 input SelectSimInput {
@@ -929,6 +1045,14 @@ enum SimOption {
 }
 
 input StartActivationInput {
+  """With deviceSku: pay over 24 months at 0% APR instead of in full today."""
+  deviceFinancing: Boolean = false
+
+  """Optional: a phone to buy with the line (a DeviceVariant sku)."""
+  deviceSku: ID
+
+  """Optional: a number from availableNumbers."""
+  phoneNumber: String
   planId: ID!
   promoCode: String
 }
@@ -973,6 +1097,11 @@ type Subscription {
   cycleEnd: DateTime!
   cycleStart: DateTime!
   daysLeftInCycle: Int!
+
+  """
+  The phone on this line, if Nimbus knows it (bought with an activation or an upgrade, or seeded).
+  """
+  device: LineDevice
   id: ID!
   pendingPlan: Plan
   phoneNumber: String

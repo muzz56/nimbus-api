@@ -28,48 +28,55 @@ export const ADD_ONS: { id: string; name: string; priceCents: number; descriptio
   { id: 'hotspot-10', name: 'Hotspot boost', priceCents: 500, description: 'Adds 10 GB of hotspot this cycle.', kind: 'HOTSPOT', amount: 10, unit: 'GB' },
 ];
 
-type Color = { id: string; name: string; hex: string };
+/** `aliases` are colour ids from before the brand-safe rename. SKUs built from them still resolve. */
+type Color = { id: string; name: string; hex: string; aliases?: string[] };
 export const DEVICES: { id: string; name: string; maker: string; blurb: string; specs: string[]; colors: Color[]; foldable?: boolean; storage: { gb: number; priceCents: number; stock?: number }[] }[] = [
   {
     id: 'lumio-one', name: 'Lumio One', maker: 'Lumio', blurb: '6.1" OLED, all-day battery, dual camera.',
     specs: ['6.1" OLED, 90 Hz', '48 MP dual camera', '4,300 mAh battery', 'eSIM and 5G'],
-    colors: [{ id: 'dusk', name: 'Dusk', hex: '#5A5FA8' }, { id: 'mint', name: 'Mint', hex: '#9BE3C4' }, { id: 'chalk', name: 'Chalk', hex: '#E9E6F2' }],
+    colors: [{ id: 'midnight', name: 'Midnight', hex: '#262A33', aliases: ['dusk'] }, { id: 'mint', name: 'Mint', hex: '#A9D8C2' }, { id: 'chalk', name: 'Chalk', hex: '#ECEAE4' }],
     storage: [{ gb: 128, priceCents: 49900 }, { gb: 256, priceCents: 57900 }],
   },
   {
     id: 'lumio-one-pro', name: 'Lumio One Pro', maker: 'Lumio', blurb: '6.7" 120 Hz display, 5x zoom, titanium frame.',
     specs: ['6.7" OLED, 120 Hz', '50 MP triple camera, 5x zoom', 'Titanium frame', 'eSIM and 5G+'],
-    colors: [{ id: 'graphite', name: 'Graphite', hex: '#5A5C6E' }, { id: 'aurora', name: 'Aurora', hex: '#B9A7FF' }, { id: 'sand', name: 'Sand', hex: '#D8C3A0' }],
+    colors: [{ id: 'graphite', name: 'Graphite', hex: '#4A4D55' }, { id: 'glacier', name: 'Glacier', hex: '#C6D4DD', aliases: ['aurora'] }, { id: 'sand', name: 'Sand', hex: '#D6C3A1' }],
     storage: [{ gb: 256, priceCents: 89900 }, { gb: 512, priceCents: 104900 }, { gb: 1024, priceCents: 122900, stock: 0 }],
   },
   {
     id: 'vela-5', name: 'Vela 5', maker: 'Vela', blurb: 'Big battery, bright screen, great value.',
     specs: ['6.5" LCD, 90 Hz', '5,500 mAh battery', 'Headphone jack', 'eSIM and 5G'],
-    colors: [{ id: 'ocean', name: 'Ocean', hex: '#3E8ED0' }, { id: 'coral', name: 'Coral', hex: '#FF8A7A' }],
+    colors: [{ id: 'ocean', name: 'Ocean', hex: '#3D7DB5' }, { id: 'coral', name: 'Coral', hex: '#EE8A72' }],
     storage: [{ gb: 128, priceCents: 29900 }, { gb: 256, priceCents: 34900 }],
   },
   {
     id: 'vela-5-plus', name: 'Vela 5 Plus', maker: 'Vela', blurb: 'Everything in Vela 5, plus a sharper camera.',
     specs: ['6.7" OLED, 120 Hz', '64 MP camera', '5,500 mAh battery', 'eSIM and 5G'],
-    colors: [{ id: 'forest', name: 'Forest', hex: '#4E9A7A' }, { id: 'ink', name: 'Ink', hex: '#4A4F96' }],
+    colors: [{ id: 'forest', name: 'Forest', hex: '#3F7A60' }, { id: 'carbon', name: 'Carbon', hex: '#2B2E34', aliases: ['ink'] }],
     storage: [{ gb: 128, priceCents: 39900 }, { gb: 256, priceCents: 44900 }],
   },
   {
     id: 'kestrel-fold', name: 'Kestrel Fold', maker: 'Kestrel', blurb: 'Opens to a 7.6" tablet. Closes to a pocket.',
     specs: ['7.6" folding OLED', '6.2" cover screen', 'Stylus support', 'eSIM and 5G+'],
-    colors: [{ id: 'night', name: 'Night', hex: '#4A4F96' }, { id: 'frost', name: 'Frost', hex: '#BFE6FF' }],
+    colors: [{ id: 'obsidian', name: 'Obsidian', hex: '#1F2229', aliases: ['night'] }, { id: 'frost', name: 'Frost', hex: '#D2E1EA' }],
     foldable: true,
     storage: [{ gb: 256, priceCents: 129900 }, { gb: 512, priceCents: 141900 }],
   },
   {
     id: 'orra-s', name: 'Orra S', maker: 'Orra', blurb: 'Compact 5.9" phone that fits any pocket.',
     specs: ['5.9" OLED, 120 Hz', '50 MP camera', 'Wireless charging', 'eSIM and 5G'],
-    colors: [{ id: 'rose', name: 'Rose', hex: '#E7A6C0' }, { id: 'slate', name: 'Slate', hex: '#6B7090' }],
+    colors: [{ id: 'rose', name: 'Rose', hex: '#E3B3BF' }, { id: 'slate', name: 'Slate', hex: '#6B7282' }],
     storage: [{ gb: 128, priceCents: 59900 }, { gb: 256, priceCents: 66900 }],
   },
 ];
 
 export const skuId = (deviceId: string, colorId: string, gb: number) => `${deviceId}-${colorId}-${gb}`.toUpperCase();
+
+/** Old SKU (built from a pre-rename colour id) → current SKU, e.g. LUMIO-ONE-DUSK-128 → LUMIO-ONE-MIDNIGHT-128. */
+export const SKU_ALIASES: Record<string, string> = Object.fromEntries(
+  DEVICES.flatMap((d) => d.colors.flatMap((c) => (c.aliases ?? []).flatMap((alias) => d.storage.map((s) => [skuId(d.id, alias, s.gb), skuId(d.id, c.id, s.gb)])))),
+);
+export const canonicalSku = (sku: string) => SKU_ALIASES[sku.toUpperCase()] ?? sku.toUpperCase();
 
 export const TRADE_IN_MODELS = [
   { id: 'lumio-one-2023', name: 'Lumio One (2023)', valueCents: 24000 },
@@ -90,18 +97,51 @@ export const PROMOS: { code: string; kind: PromoKind; value: number; label: stri
   { code: 'HALFOFF', kind: 'PERCENT', value: 50, label: '50% off your first month', checkout: true },
   { code: 'FREESIM', kind: 'FREE_SIM', value: 0, label: 'Free SIM card', checkout: true },
   { code: 'VOUCHER25', kind: 'VOUCHER', value: 2500, label: '$25 voucher added to your balance', checkout: true },
+  // Account-only codes (applyAccountPromo). The checkout codes above also work on an account.
+  { code: 'CLOUD9', kind: 'AMOUNT', value: 900, label: '$9 account credit', checkout: false },
+  { code: 'SKYHIGH', kind: 'PERCENT', value: 20, label: '20% of your plan back as account credit', checkout: false },
 ];
 
 /** Account vouchers (prepaid top-up codes). 16-digit PINs work like the app's voucher screen. */
 export const VOUCHERS = [
-  { code: 'GIFT10', amountCents: 1000 },
-  { code: 'GIFT25', amountCents: 2500 },
-  { code: '1111222233334444', amountCents: 2500 },
-  { code: '5555666677778888', amountCents: 5000 },
+  { code: 'GIFT10', amountCents: 1000, perCustomer: true },
+  { code: 'GIFT25', amountCents: 2500, perCustomer: true },
+  { code: '1111222233334444', amountCents: 2500, perCustomer: true },
+  { code: '5555666677778888', amountCents: 5000, perCustomer: true },
 ];
 
-/** Physical SIM cards in the warehouse pool (Luhn-valid, fictional 89999 prefix). */
-export const SIM_POOL = ['89999000000000000015', '89999000000000000023', '89999000000000000031', '89999000000000000049', '89999000000000000056'];
+function luhnDigit(body: string) {
+  for (let d = 0; d <= 9; d++) {
+    const digits = body + d;
+    let sum = 0;
+    for (let i = 0; i < digits.length; i++) {
+      let n = digits.charCodeAt(digits.length - 1 - i) - 48;
+      if (i % 2 === 1) n = n * 2 > 9 ? n * 2 - 9 : n * 2;
+      sum += n;
+    }
+    if (sum % 10 === 0) return String(d);
+  }
+  return '0';
+}
+
+/**
+ * Physical SIM cards in the warehouse pool: 500 Luhn-valid ICCIDs with the fictional 89999
+ * prefix. The first five are the ones the docs list. Demo sandboxes give theirs back when
+ * they expire, and the demoSims query lists cards that are free right now.
+ */
+export const SIM_POOL = Array.from({ length: 500 }, (_, i) => {
+  const body = `8999900000000000${String(i + 1).padStart(3, '0')}`;
+  return body + luhnDigit(body);
+});
+
+/** Demo sign-in: any address here gets its code on screen and a quota for public demo buttons. */
+export const DEMO_EMAIL_DOMAIN = 'nimbus.example';
+/** Sandbox copies of seeded demo users get unreachable addresses in this reserved domain. */
+export const SANDBOX_EMAIL_DOMAIN = 'sandbox.invalid';
+/** A seeded demo user's sandbox lives this long after the last sign-in or refresh. */
+export const SANDBOX_TTL_MINUTES = 60;
+/** Other @nimbus.example accounts are demo data too, deleted after a day without use. */
+export const DEMO_ACCOUNT_TTL_HOURS = 24;
 
 export const MOBILE_PROVIDERS = ['Halcyon Wireless', 'Pinecone Mobile', 'Brightwave Cellular', 'Northstar Talk', 'Other'];
 export const LANDLINE_PROVIDERS = ['Cedar Telephone', 'Maple Line Co.', 'Riverbend Voice', 'Other'];
@@ -112,7 +152,14 @@ export interface DemoUser {
   name: string;
   description: string;
   referralCode: string;
-  line?: { planId: string; phoneNumber: string; addOnIds: string[]; usageScale: number };
+  line?: {
+    planId: string;
+    phoneNumber: string;
+    addOnIds: string[];
+    usageScale: number;
+    /** The phone on the line; financed devices show payments left. */
+    device?: { sku: string; daysAgo: number; monthlyCents?: number; months?: number };
+  };
   card?: { brand: string; last4: string; expMonth: number; expYear: number; behaviour: string };
   balanceCents: number;
   autopay: boolean;
@@ -125,7 +172,7 @@ export const DEMO_USERS: DemoUser[] = [
     name: 'Alex Moreno',
     description: 'Active Breeze line with usage, add-ons, auto-pay and order history. Try upgrades, add-ons and plan changes.',
     referralCode: 'ALEX-NB25',
-    line: { planId: 'breeze', phoneNumber: '2065550142', addOnIds: ['data-5'], usageScale: 1 },
+    line: { planId: 'breeze', phoneNumber: '2065550142', addOnIds: ['data-5'], usageScale: 1, device: { sku: 'LUMIO-ONE-MIDNIGHT-128', daysAgo: 60, monthlyCents: 2080, months: 24 } },
     card: { brand: 'VISA', last4: '4242', expMonth: 9, expYear: 2029, behaviour: 'OK' },
     balanceCents: -1250,
     autopay: true,
@@ -145,7 +192,7 @@ export const DEMO_USERS: DemoUser[] = [
     name: 'Sam Rivera',
     description: 'Payment due on a Drizzle line, with a card that declines. Shows failure and recovery paths.',
     referralCode: 'SAM-NB25',
-    line: { planId: 'drizzle', phoneNumber: '3125550177', addOnIds: [], usageScale: 1.4 },
+    line: { planId: 'drizzle', phoneNumber: '3125550177', addOnIds: [], usageScale: 1.4, device: { sku: 'VELA-5-OCEAN-128', daysAgo: 300 } },
     card: { brand: 'VISA', last4: '0002', expMonth: 4, expYear: 2028, behaviour: 'DECLINE' },
     balanceCents: 3500,
     autopay: false,

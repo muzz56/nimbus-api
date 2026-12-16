@@ -70,3 +70,27 @@ describe('priceUpgrade', () => {
     expect(p.monthlyCents).toBe(900);
   });
 });
+
+describe('priceActivation with a phone', () => {
+  const phone = { name: 'Lumio One', variantLabel: 'Midnight, 128 GB', priceCents: 49900 };
+
+  it('adds a phone paid in full to what is due today, taxed with the plan', () => {
+    const b = priceActivation(plan(), 'ESIM', null, { ...phone, financing: false });
+    expect(b.subtotalCents).toBe(3500 + 49900);
+    expect(b.dueTodayCents).toBe(Math.round(53400 * 1.07));
+    expect(b.monthlyCents).toBe(3500);
+    expect(b.lines.map((l) => l.label)).toEqual(['Breeze plan', 'eSIM profile', 'Lumio One', 'Standard shipping']);
+  });
+
+  it('finances a phone over 24 months, with tax on the full price today', () => {
+    const b = priceActivation(plan(), 'SHIP', promo({ kind: 'AMOUNT', value: 1000 }), { ...phone, financing: true });
+    expect(b.subtotalCents).toBe(3500 + 500);
+    expect(b.discountCents).toBe(1000);
+    expect(b.taxCents).toBe(210 + 3493);
+    expect(b.dueTodayCents).toBe(3000 + 210 + 3493);
+    expect(b.monthlyCents).toBe(3500 + 2080);
+    expect(b.lines.find((l) => l.label === 'Lumio One')).toMatchObject({ amountCents: 2080, monthly: true });
+    // The SIM shipment already has a shipping line; the phone does not add a second one.
+    expect(b.lines.filter((l) => l.label === 'Standard shipping')).toHaveLength(1);
+  });
+});

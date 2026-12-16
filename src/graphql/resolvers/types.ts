@@ -2,8 +2,9 @@
 import type { Account, Customer, Device, EsimProfile, Order, PaymentMethod, PortRequest, Quote, Subscription } from '@prisma/client';
 import { GraphQLScalarType, Kind } from 'graphql';
 import { getConfig } from '../../config';
-import { STORES } from '../../domain/fixtures';
-import { formatMoney, priceActivation, storageLabel, type Line, type SimChoice } from '../../domain/pricing';
+import { displayEmail } from '../../domain/demo';
+import { FINANCE_MONTHS, STORES } from '../../domain/fixtures';
+import { formatMoney, monthlyDevicePayment, priceActivation, storageLabel, type ActivationDevice, type Line, type SimChoice } from '../../domain/pricing';
 import { isTerminalOrder, syncOrder, type OrderDetails } from '../../domain/sync';
 import type { GraphQLContext } from '../context';
 import { orThrow } from '../results';
@@ -31,17 +32,43 @@ const resolveType = (obj: { __typename?: string }) => obj.__typename ?? null;
 
 const lineItem = (l: Line) => ({ ...l, detail: l.detail ?? null, monthly: !!l.monthly });
 
+type DeviceColorRow = { id: string; name: string; hex: string; aliases?: string[] };
+
+/** A phone SKU with its catalogue entry: name, colour and storage label. */
+async function skuView(ctx: GraphQLContext, skuId: string) {
+  const sku = await ctx.adapters.inventory.getSku(skuId);
+  const device = (await ctx.loaders.device.load(sku.deviceId))!;
+  const color = (device.colors as DeviceColorRow[]).find((c) => c.id === sku.colorId) ?? null;
+  return { sku, device, color, label: `${color?.name ?? sku.colorId}, ${storageLabel(sku.storageGb)}` };
+}
+
+/** The phone on an activation quote, priced from the inventory service. */
+async function quoteDevice(ctx: GraphQLContext, q: Quote) {
+  if (!q.deviceSku) return null;
+  const v = await skuView(ctx, q.deviceSku);
+  const device: ActivationDevice & { sku: string; deviceId: string } = {
+    sku: v.sku.sku,
+    deviceId: v.device.id,
+    name: v.device.name,
+    variantLabel: v.label,
+    priceCents: v.sku.priceCents,
+    financing: q.deviceFinancing,
+  };
+  return { ...device, view: v };
+}
+
 export async function quotePricing(ctx: GraphQLContext, q: Quote) {
   const plan = (await ctx.loaders.plan.load(q.planId))!;
   const promo = q.promoCode ? await ctx.db.promo.findUnique({ where: { code: q.promoCode } }) : null;
-  return { plan, promo, breakdown: priceActivation(plan, (q.simOption as SimChoice) ?? null, promo) };
+  const device = await quoteDevice(ctx, q);
+  return { plan, promo, device, breakdown: priceActivation(plan, (q.simOption as SimChoice) ?? null, promo, device) };
 }
 
 export function quoteNextStep(q: Quote) {
   if (q.status === 'SUBMITTED') return 'SUBMITTED';
   if (!q.customerId) return 'SIGN_IN';
   if (!q.simOption || (q.simOption === 'HAVE_SIM' && !q.iccid)) return 'SIM';
-  if (q.simOption === 'SHIP' && !q.shippingAddress) return 'SHIPPING';
+  if ((q.simOption === 'SHIP' || q.deviceSku) && !q.shippingAddress) return 'SHIPPING';
   if (!q.paymentMethodId) return 'PAYMENT';
   return 'REVIEW';
 }
@@ -71,6 +98,7 @@ export const typeResolvers = {
   TradeInQuoteResult: { __resolveType: resolveType },
   PortRequestResult: { __resolveType: resolveType },
   VoucherResult: { __resolveType: resolveType },
+  AccountPromoResult: { __resolveType: resolveType },
 
   Money: {
     cents: (c: number) => c,
@@ -87,6 +115,8 @@ export const typeResolvers = {
   },
   AddOn: { price: (a: { priceCents: number }) => a.priceCents },
 
+  DeviceColor: { legacyIds: (c: DeviceColorRow) => c.aliases ?? [] },
+
   Device: {
     colors: (d: Device) => d.colors,
     variants: (d: Device, _: unknown, ctx: GraphQLContext) => orThrow(() => ctx.loaders.skusByDevice.load(d.id)),
@@ -102,6 +132,8 @@ export const typeResolvers = {
   },
 
   Customer: {
+    email: (c: Customer) => displayEmail(c),
+    sandboxExpiresAt: (c: Customer) => c.expiresAt,
     account: (c: Customer, _: unknown, ctx: GraphQLContext) => ctx.db.account.findUnique({ where: { customerId: c.id } }),
     paymentMethods: (c: Customer, _: unknown, ctx: GraphQLContext) =>
       ctx.db.paymentMethod.findMany({ where: { customerId: c.id }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }] }),
@@ -150,6 +182,11 @@ export const typeResolvers = {
 
   Account: {
     balance: (a: Account) => a.balanceCents,
+    appliedPromos: async (a: Account, _: unknown, ctx: GraphQLContext) => {
+      const rows = await ctx.db.accountPromo.findMany({ where: { accountId: a.id }, orderBy: { createdAt: 'desc' } });
+      const promos = await ctx.db.promo.findMany({ where: { code: { in: rows.map((r) => r.code) } } });
+      return rows.map((r) => ({ code: r.code, label: promos.find((p) => p.code === r.code)?.label ?? r.code, credit: r.creditCents, appliedAt: r.createdAt }));
+    },
     subscriptions: (a: Account, _: unknown, ctx: GraphQLContext) => ctx.loaders.subscriptionsByAccount.load(a.id),
     transactions: async (a: Account, args: { first: number; after?: string }, ctx: GraphQLContext) => {
       const take = Math.min(Math.max(args.first ?? 20, 1), 100);
@@ -166,7 +203,15 @@ export const typeResolvers = {
 
   Transaction: { amount: (t: { amountCents: number }) => t.amountCents },
 
+  AppliedPromo: { credit: (p: { credit: number }) => p.credit },
+
   Subscription: {
+    device: async (s: Subscription, _: unknown, ctx: GraphQLContext) => {
+      if (!s.deviceSku) return null;
+      const v = await skuView(ctx, s.deviceSku).catch(() => null); // best-effort: the line still resolves
+      if (!v) return null;
+      return { sku: v.sku.sku, device: v.device, color: v.color, storageGb: v.sku.storageGb, since: s.deviceSince, financing: lineFinancing(s) };
+    },
     plan: (s: Subscription, _: unknown, ctx: GraphQLContext) => ctx.loaders.plan.load(s.planId),
     pendingPlan: (s: Subscription, _: unknown, ctx: GraphQLContext) => (s.pendingPlanId ? ctx.loaders.plan.load(s.pendingPlanId) : null),
     cycleEnd,
@@ -215,12 +260,30 @@ export const typeResolvers = {
     isTerminal: (p: PortRequest) => p.status === 'COMPLETED' || p.status === 'REJECTED',
   },
 
+  LineDevice: { storageLabel: (d: { storageGb: number }) => storageLabel(d.storageGb) },
+  DeviceFinancing: {},
+
   Quote: {
+    device: async (q: Quote, _: unknown, ctx: GraphQLContext) => {
+      const d = await orThrow(() => quoteDevice(ctx, q));
+      if (!d) return null;
+      return {
+        sku: d.sku,
+        device: d.view.device,
+        color: d.view.color,
+        storageGb: d.view.sku.storageGb,
+        storageLabel: storageLabel(d.view.sku.storageGb),
+        price: d.priceCents,
+        financing: d.financing,
+        monthlyPayment: d.financing ? monthlyDevicePayment(d.priceCents) : null,
+        months: d.financing ? FINANCE_MONTHS : null,
+      };
+    },
     plan: (q: Quote, _: unknown, ctx: GraphQLContext) => ctx.loaders.plan.load(q.planId),
     paymentMethod: async (q: Quote, _: unknown, ctx: GraphQLContext) => (q.paymentMethodId ? ctx.loaders.paymentMethod.load(q.paymentMethodId) : null),
     promoLabel: async (q: Quote, _: unknown, ctx: GraphQLContext) => (q.promoCode ? (await ctx.db.promo.findUnique({ where: { code: q.promoCode } }))?.label ?? null : null),
     pricing: async (q: Quote, _: unknown, ctx: GraphQLContext) => {
-      const { breakdown: b } = await quotePricing(ctx, q);
+      const { breakdown: b } = await orThrow(() => quotePricing(ctx, q));
       return {
         lines: b.lines.map(lineItem),
         subtotal: b.subtotalCents,
@@ -279,3 +342,11 @@ export const typeResolvers = {
 };
 
 export const demoModeOnly = () => getConfig().demoMode;
+
+/** Months of 0% APR payments left on a line's phone, from when it arrived. */
+export function lineFinancing(s: Pick<Subscription, 'deviceMonthlyCents' | 'deviceMonths' | 'deviceSince'>) {
+  if (!s.deviceMonthlyCents || !s.deviceMonths || !s.deviceSince) return null;
+  const paid = Math.min(s.deviceMonths, Math.floor((Date.now() - s.deviceSince.getTime()) / (CYCLE_DAYS * DAY)));
+  const monthsLeft = s.deviceMonths - paid;
+  return { monthlyPayment: s.deviceMonthlyCents, monthsLeft, remaining: monthsLeft * s.deviceMonthlyCents };
+}

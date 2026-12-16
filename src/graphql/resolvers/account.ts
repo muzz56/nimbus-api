@@ -1,6 +1,7 @@
 /** Account management: payment methods, add-ons, funds, vouchers, plan changes, referrals. */
 import type { AddOn, Plan } from '@prisma/client';
 import { z } from 'zod';
+import { displayEmail } from '../../domain/demo';
 import { formatMoney } from '../../domain/pricing';
 import { notify } from '../../domain/notify';
 import { gqlError, notFound } from '../../errors';
@@ -141,12 +142,50 @@ export const accountMutations = {
       const voucher = await ctx.db.voucher.findUnique({ where: { code: normalized } });
       if (!voucher || (voucher.expiresAt && voucher.expiresAt < new Date()))
         throw reject('INVALID_CODE', 'That voucher code is not valid. Try GIFT10 or GIFT25.', { codeEntered: normalized });
-      const claimed = await ctx.db.voucher.updateMany({ where: { id: voucher.id, redeemedAt: null }, data: { redeemedAt: new Date(), redeemedBy: customer.id } });
-      if (claimed.count === 0) throw reject('INVALID_CODE', 'That voucher has already been used.', { codeEntered: normalized });
+      if (voucher.perCustomer) {
+        // Demo codes: once per customer, so every visitor's sandbox can try GIFT10.
+        const first = await ctx.db.voucherRedemption.createMany({ data: [{ voucherId: voucher.id, customerId: customer.id }], skipDuplicates: true });
+        if (first.count === 0) throw reject('INVALID_CODE', 'You have already used this voucher.', { codeEntered: normalized });
+      } else {
+        const claimed = await ctx.db.voucher.updateMany({ where: { id: voucher.id, redeemedAt: null }, data: { redeemedAt: new Date(), redeemedBy: customer.id } });
+        if (claimed.count === 0) throw reject('INVALID_CODE', 'That voucher has already been used.', { codeEntered: normalized });
+      }
       const [updated] = await ctx.db.$transaction([
         ctx.db.account.update({ where: { id: account.id }, data: { balanceCents: { decrement: voucher.amountCents } } }),
         ctx.db.transaction.create({ data: { accountId: account.id, kind: 'VOUCHER', amountCents: -voucher.amountCents, description: `Voucher ${normalized.slice(0, 4)}…`, method: 'Voucher' } }),
       ]);
+      return as('Account', updated);
+    }),
+
+  applyAccountPromo: (_: unknown, { code }: { code: string }, ctx: GraphQLContext) =>
+    asResult(['Account', 'InvalidCodeError', 'ValidationError'], async () => {
+      const { customer, account } = await ownAccount(ctx);
+      const normalized = code.trim().toUpperCase();
+      if (normalized.length < 3) throw reject('VALIDATION', 'Enter a promo code.', { field: 'code' });
+      const limit = await ctx.rateLimiter.hit(`promo:${customer.id}`, 10, 600);
+      if (!limit.allowed) throw gqlError('RATE_LIMITED', 'Too many promo attempts. Try again in a few minutes.', { retryAfterSeconds: 600 });
+      const promo = await ctx.db.promo.findUnique({ where: { code: normalized } });
+      if (!promo || (promo.expiresAt && promo.expiresAt < new Date()))
+        throw reject('INVALID_CODE', 'That code is not valid. Try CLOUD9, SKYHIGH or WELCOME10.', { codeEntered: normalized });
+
+      // Account codes become a credit on the balance, used by the next renewal or add-on.
+      let creditCents = 0;
+      if (promo.kind === 'AMOUNT' || promo.kind === 'VOUCHER') creditCents = promo.value;
+      if (promo.kind === 'PERCENT') {
+        const sub = await ctx.db.subscription.findFirst({ where: { accountId: account.id, status: { in: ['ACTIVE', 'SUSPENDED'] } }, orderBy: { createdAt: 'asc' } });
+        if (!sub) throw reject('INVALID_CODE', `${promo.code} needs an active line: it takes a share of your plan price.`, { codeEntered: normalized });
+        const plan = (await ctx.loaders.plan.load(sub.planId))!;
+        creditCents = Math.round((plan.priceCents * promo.value) / 100);
+      }
+      if (creditCents <= 0) throw reject('INVALID_CODE', `${promo.code} only works at checkout, when we ship you a SIM card.`, { codeEntered: normalized });
+
+      const first = await ctx.db.accountPromo.createMany({ data: [{ accountId: account.id, code: promo.code, creditCents }], skipDuplicates: true });
+      if (first.count === 0) throw reject('INVALID_CODE', `You have already used ${promo.code} on this account.`, { codeEntered: normalized });
+      const [updated] = await ctx.db.$transaction([
+        ctx.db.account.update({ where: { id: account.id }, data: { balanceCents: { decrement: creditCents } } }),
+        ctx.db.transaction.create({ data: { accountId: account.id, kind: 'PROMO_CREDIT', amountCents: -creditCents, description: `${promo.label} (${promo.code})`, method: 'Promo' } }),
+      ]);
+      await notify(ctx, customer, { title: 'Promo applied', body: `${formatMoney(creditCents)} credit from ${promo.code} is on your balance.`, template: 'promo_applied' });
       return as('Account', updated);
     }),
 
@@ -233,7 +272,7 @@ export const accountMutations = {
     const customer = requireCustomer(ctx);
     const parsed = parse(emailSchema, email);
     if (!parsed.ok) throw gqlError('BAD_USER_INPUT', parsed.error.message, { field: 'email' });
-    if (parsed.data === customer.email) throw gqlError('BAD_USER_INPUT', 'You cannot refer yourself.', { field: 'email' });
+    if (parsed.data === displayEmail(customer)) throw gqlError('BAD_USER_INPUT', 'You cannot refer yourself.', { field: 'email' });
     const exists = await ctx.db.customer.findUnique({ where: { email: parsed.data } });
     const referral = await ctx.db.referral.upsert({
       where: { referrerId_refereeEmail: { referrerId: customer.id, refereeEmail: parsed.data } },

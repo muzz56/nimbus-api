@@ -2,15 +2,21 @@
  * Seeding and "reset my demo data". The catalogue is upserted (safe to run on every deploy);
  * demo customers are rebuilt from fixtures. Everything is fictional.
  */
+import { randomBytes } from 'node:crypto';
 import type { Customer, Prisma } from '@prisma/client';
 import type { Db } from '../db';
 import {
   ADD_ONS,
+  DEMO_ACCOUNT_TTL_HOURS,
+  DEMO_EMAIL_DOMAIN,
   DEMO_USERS,
   DEVICES,
   PLANS,
   PROMOS,
+  SANDBOX_EMAIL_DOMAIN,
+  SANDBOX_TTL_MINUTES,
   SIM_POOL,
+  SKU_ALIASES,
   TRADE_IN_MODELS,
   VOUCHERS,
   skuId,
@@ -50,14 +56,16 @@ export async function seedCatalog(db: Db) {
     await db.tradeInModel.upsert({ where: { id: t.id }, create: { id: t.id, name: t.name }, update: { name: t.name } });
     await db.svcTradeInPrice.upsert({ where: { modelId: t.id }, create: { modelId: t.id, valueCents: t.valueCents }, update: { valueCents: t.valueCents } });
   }
+  // SKUs from before the brand-safe colour rename: the inventory service resolves them as aliases.
+  await db.svcInventorySku.deleteMany({ where: { sku: { in: Object.keys(SKU_ALIASES) } } });
   for (const p of PROMOS) await db.promo.upsert({ where: { code: p.code }, create: p, update: p });
-  for (const iccid of SIM_POOL) await db.simCard.upsert({ where: { iccid }, create: { iccid }, update: {} });
+  await db.simCard.createMany({ data: SIM_POOL.map((iccid) => ({ iccid })), skipDuplicates: true });
 }
 
 /** Vouchers are single-use; the seed refreshes them so the demo codes keep working. */
 export async function refreshVouchers(db: Db) {
   for (const v of VOUCHERS)
-    await db.voucher.upsert({ where: { code: v.code }, create: v, update: { redeemedAt: null, redeemedBy: null, amountCents: v.amountCents } });
+    await db.voucher.upsert({ where: { code: v.code }, create: v, update: { redeemedAt: null, redeemedBy: null, amountCents: v.amountCents, perCustomer: v.perCustomer } });
 }
 
 const accountNumber = () => `NB${Math.floor(10_000_000 + Math.random() * 89_999_999)}`;
@@ -77,6 +85,7 @@ export async function wipeCustomer(db: Tx, customerId: string) {
   await db.referral.deleteMany({ where: { referrerId: customerId } });
   await db.simCard.updateMany({ where: { customerId }, data: { customerId: null, status: 'AVAILABLE' } });
   await db.voucher.updateMany({ where: { redeemedBy: customerId }, data: { redeemedBy: null, redeemedAt: null } });
+  await db.voucherRedemption.deleteMany({ where: { customerId } });
   await db.account.deleteMany({ where: { customerId } });
   await db.customer.update({ where: { id: customerId }, data: { demoFaults: {} } });
 }
@@ -120,6 +129,14 @@ export async function applyDemoFixture(db: Tx, customer: Customer, u: DemoUser) 
         activatedAt: new Date(now.getTime() - days(380)),
         simType: 'ESIM',
         createdAt: new Date(now.getTime() - days(380)),
+        ...(u.line.device
+          ? {
+              deviceSku: u.line.device.sku,
+              deviceSince: new Date(now.getTime() - days(u.line.device.daysAgo)),
+              deviceMonthlyCents: u.line.device.monthlyCents ?? null,
+              deviceMonths: u.line.device.months ?? null,
+            }
+          : {}),
       },
     });
 
@@ -167,14 +184,18 @@ export async function applyDemoFixture(db: Tx, customer: Customer, u: DemoUser) 
     // A completed phone upgrade from earlier in the year, for order history.
     if (u.status === 'ACTIVE') {
       const placedAt = new Date(now.getTime() - days(64));
+      // Order numbers are unique across every sandbox copy, so this one cannot come from the seeded PRNG.
+      let number = '';
+      do number = `NB-${100000 + Math.floor(Math.random() * 900000)}`;
+      while (await db.order.findUnique({ where: { number }, select: { id: true } }));
       const order = await db.order.create({
         data: {
-          number: `NB-${100000 + Math.floor(random() * 899999)}`,
+          number,
           customerId: customer.id,
           type: 'UPGRADE',
           status: 'COMPLETED',
           lines: [
-            { label: 'Lumio One', detail: 'Dusk, 128 GB · 24 mo at 0% APR', amountCents: 2080, monthly: true },
+            { label: 'Lumio One', detail: 'Midnight, 128 GB · 24 mo at 0% APR', amountCents: 2080, monthly: true },
             { label: 'Trade-in credit', detail: 'Vela 4 (Good)', amountCents: -11000, monthly: false },
           ],
           dueTodayCents: 2723,
@@ -183,7 +204,7 @@ export async function applyDemoFixture(db: Tx, customer: Customer, u: DemoUser) 
           discountCents: 11000,
           idempotencyKey: `seed-${customer.id}`,
           delivery: { method: 'SHIP', address: { name: u.name, line1: '1200 Alder Street', city: 'Seattle', state: 'WA', zip: '98101' } },
-          details: { sku: skuId('lumio-one', 'dusk', 128), financing: true, tradeIn: { modelId: 'vela-4', condition: 'GOOD' } },
+          details: { sku: skuId('lumio-one', 'midnight', 128), deviceId: 'lumio-one', financing: true, months: 24, monthlyDeviceCents: 2080, subscriptionId: sub.id, tradeIn: { modelId: 'vela-4', condition: 'GOOD' } },
           placedAt,
         },
       });
@@ -222,7 +243,6 @@ export async function upsertDemoCustomer(db: Db, u: DemoUser) {
   });
 }
 
-/** Restores one customer: demo users get their fixture back, everyone else an empty account. */
 /**
  * Restores one customer: demo users get their fixture back, everyone else an empty account.
  * One transaction with a per-customer advisory lock, so two resets (a double-click, two tabs)
@@ -233,7 +253,7 @@ export async function resetCustomerData(db: Db, customer: Customer) {
     async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${customer.id}))`;
       await wipeCustomer(tx, customer.id);
-      const fixture = DEMO_USERS.find((u) => u.email === customer.email);
+      const fixture = fixtureFor(customer);
       if (fixture) await applyDemoFixture(tx, customer, fixture);
       else await createEmptyAccount(tx, customer.id);
       return tx.customer.findUniqueOrThrow({ where: { id: customer.id } });
@@ -244,10 +264,71 @@ export async function resetCustomerData(db: Db, customer: Customer) {
 
 /** Full seed: catalogue, vouchers, and every demo customer reset to its fixture. */
 export async function seedAll(db: Db) {
+  await cleanupExpiredDemoData(db, 1000);
   await seedCatalog(db);
   await refreshVouchers(db);
   for (const u of DEMO_USERS) {
     const customer = await upsertDemoCustomer(db, u);
     await resetCustomerData(db, customer);
   }
+}
+
+// ------------------------------------------------------------------ per-visitor sandboxes
+
+/** The seeded demo user a customer is (or is a sandbox copy of), if any. */
+export const fixtureFor = (c: Pick<Customer, 'email' | 'templateEmail'>) => DEMO_USERS.find((u) => u.email === (c.templateEmail ?? c.email)) ?? null;
+
+/** The address to show for a customer: a sandbox shows the demo account it was copied from. */
+export const displayEmail = (c: Pick<Customer, 'email' | 'templateEmail'>) => c.templateEmail ?? c.email;
+
+export const isDemoEmail = (email: string) => email.endsWith(`@${DEMO_EMAIL_DOMAIN}`);
+export const isSandboxEmail = (email: string) => email.endsWith(`@${SANDBOX_EMAIL_DOMAIN}`);
+
+/** When demo data signed in now should be deleted: an hour for sandboxes, a day for other demo accounts. */
+export const demoExpiry = (c: Pick<Customer, 'templateEmail'>, now = Date.now()) =>
+  new Date(now + (c.templateEmail ? SANDBOX_TTL_MINUTES * 60_000 : DEMO_ACCOUNT_TTL_HOURS * 3_600_000));
+
+/**
+ * A private copy of a seeded demo user for one sign-in. Two visitors signing in as Alex at the
+ * same time each get their own Alex, with the fixture's data, that nobody else can see or change.
+ */
+export async function createSandbox(db: Db, u: DemoUser) {
+  const tag = randomBytes(6).toString('hex');
+  return db.$transaction(
+    async (tx) => {
+      const customer = await tx.customer.create({
+        data: {
+          email: `${u.email.split('@')[0]}+${tag}@${SANDBOX_EMAIL_DOMAIN}`,
+          name: u.name,
+          referralCode: `${u.referralCode}-${tag.slice(0, 4).toUpperCase()}`,
+          isDemo: true,
+          templateEmail: u.email,
+          expiresAt: new Date(Date.now() + SANDBOX_TTL_MINUTES * 60_000),
+        },
+      });
+      await applyDemoFixture(tx, customer, u);
+      return customer;
+    },
+    { timeout: 30_000, maxWait: 15_000 },
+  );
+}
+
+/**
+ * Deletes expired demo customers (sandboxes and throwaway @nimbus.example accounts) and gives
+ * their SIM cards and vouchers back. Runs on demo sign-ins and on every deploy, a batch at a time.
+ */
+export async function cleanupExpiredDemoData(db: Db, batch = 25) {
+  const expired = await db.customer.findMany({ where: { expiresAt: { lt: new Date() } }, select: { id: true }, take: batch });
+  const ids = expired.map((c) => c.id);
+  if (ids.length) {
+    await db.$transaction([
+      db.simCard.updateMany({ where: { customerId: { in: ids } }, data: { customerId: null, status: 'AVAILABLE' } }),
+      db.voucher.updateMany({ where: { redeemedBy: { in: ids } }, data: { redeemedBy: null, redeemedAt: null } }),
+      db.svcPaymentToken.deleteMany({ where: { token: { in: ids.map((id) => `tok_demo_${id}`) } } }),
+      // Everything else the customer owns goes with them (onDelete: Cascade).
+      db.customer.deleteMany({ where: { id: { in: ids } } }),
+    ]);
+  }
+  await db.otpChallenge.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 24 * 3_600_000) } } });
+  return ids.length;
 }

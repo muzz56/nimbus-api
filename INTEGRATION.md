@@ -13,9 +13,25 @@ as an offline fallback.
 | Shared operations | [`packages/client/operations/*.graphql`](packages/client/operations) |
 | Reference Apollo setup | [`packages/client/src/apollo.ts`](packages/client/src/apollo.ts) |
 
-CORS allows `https://muzz56.github.io`, `https://muzz56.vercel.app` and any `localhost` or
-`127.0.0.1` port (Vite on 5173, Expo web on 8081). Native iOS and Android builds send no `Origin`
-header, so CORS doesn't apply to them.
+CORS allows `https://muzz56.github.io`, `https://muzz56.vercel.app`,
+`https://nimbus-my-account.vercel.app` and any `localhost` or `127.0.0.1` port (Vite on 5173, Expo
+web on 8081). Native iOS and Android builds send no `Origin` header, so CORS doesn't apply to them.
+
+### New since the first integration (all additive; nothing existing changed shape)
+
+| What | How to use it |
+|---|---|
+| **Demo sandboxes** | Each sign-in as `alex@`, `jo@` or `sam@nimbus.example` gets a private copy of that account for an hour after last use. No more `ResetDemoData` after sign-in to dodge other visitors (it still works). `me.sandboxExpiresAt` says when it ends; then refresh fails with `reason: DEMO_SESSION_EXPIRED`, so sign in again |
+| **Demo sign-in quota** | `@nimbus.example` addresses skip the 5-per-address limit (60 per IP per 15 min instead). Real addresses keep 5 per address and 20 per IP |
+| **Declined card, then a new card** | Works on the same quote now. No need to rebuild the order on a fresh quote after a decline |
+| **Chosen number** | `startActivation(input: { phoneNumber })` or `selectPhoneNumber(input: { quoteId, phoneNumber })` with a number from `availableNumbers`. `Quote.phoneNumber` shows it; the line activates on it |
+| **Phone with the activation** | `startActivation(input: { deviceSku, deviceFinancing })` or `setQuoteDevice(input: { quoteId, sku, financing })`. `Quote.device` and `Quote.pricing` include it. A phone ships, so `nextStep` asks for `SHIPPING` even with an eSIM |
+| **Account promos** | `applyAccountPromo(code)` → `Account` (with `appliedPromos`) or `InvalidCodeError`. `CLOUD9` $9, `SKYHIGH` 20% of the plan, and the checkout codes, as balance credit, once per account |
+| **Phone on a line** | `Subscription.device { sku device { name } color { id name hex } storageLabel since financing { monthlyPayment monthsLeft remaining } }`. Upgrades and activations with a phone update it when they complete. `upgradeEligibility.devicePaymentsLeft` is filled in |
+| **Brand-safe finishes** | `midnight`, `glacier`, `carbon`, `obsidian` replace `dusk`, `aurora`, `ink`, `night` (the same ids Activate uses). Old ids still work in SKUs and appear in `DeviceColor.legacyIds`, so Activate's `COLOR_TO_API` map can go |
+| **Upgrade eligibility** | Clears as soon as the upgrade order is delivered, even if nobody read the order |
+| **Longer SSE streams** | About 110 s instead of 50, enough for a shipped or picked-up order. Keep the resubscribe logic (section 6) anyway |
+| **Free demo SIMs** | `demoSims(first: 5)` lists pool ICCIDs that are free right now, for the have-a-SIM hint |
 
 ---
 
@@ -252,7 +268,15 @@ Seeded demo accounts (list them with the `DemoUsers` query):
 | `jo@nimbus.example` | New customer, no line: use for activation |
 | `sam@nimbus.example` | Payment due, Drizzle, card ending 0002 (declines) |
 
-Any other email signs up a new customer. `ResetDemoData` restores the signed-in user's seeded
+Each sign-in as one of these gets its **own sandbox**: a fresh copy of the account that no other
+visitor sees or changes. `me.email` still reads `alex@nimbus.example`; `me.id` differs per sandbox,
+so don't key local caches on a demo user's id across sign-ins. A sandbox lives an hour after its
+last sign-in or token refresh (`me.sandboxExpiresAt`). After that `refreshSession` fails with
+`UNAUTHENTICATED` and `extensions.reason: "DEMO_SESSION_EXPIRED"`: send the visitor back to the
+demo sign-in, which creates a fresh copy.
+
+Any other `@nimbus.example` address is a throwaway demo account, kept for a day after last use.
+Any other address signs up a real customer. `ResetDemoData` restores the signed-in user's seeded
 state, so put it behind the existing Demo controls.
 
 **Nimbus app note:** onboarding currently asks for a password. With the API, either drop that step
@@ -272,9 +296,11 @@ useSubscription(PortRequestUpdatedDocument, { variables: { portRequestId } });
 ```
 
 The server sends the current state right away, then each change. It **completes** the stream
-when the state is terminal, or after about 50 seconds because serverless functions have a time
-limit. A normal completion isn't an error, so `graphql-sse` won't reconnect by itself. Resubscribe
-when the stream ends before a terminal state:
+when the state is terminal, or after about 110 seconds because serverless functions have a time
+limit (120 s). That is enough for every demo timeline (a shipped order completes in about 45 s, a
+store pickup in about 60 s), but a slow client or a cold start can still run past it. A normal
+completion isn't an error, so `graphql-sse` won't reconnect by itself. Resubscribe when the stream
+ends before a terminal state:
 
 ```tsx
 function OrderTracker({ orderId }: { orderId: string }) {
@@ -313,6 +339,24 @@ implementing `UserError { code message }`: `ValidationError` (with `issues { fie
 `OutOfStockError`, `ServiceUnavailableError` and `InvalidSignInCodeError`. Switch on `__typename`.
 The shared `UserErrorFields` fragment selects them all.
 
+**Ask for `__typename` yourself unless you use Apollo.** Apollo Client adds `__typename` to every
+selection set automatically. A plain `fetch` client (or urql without the cache exchange, or
+`graphql-request`) gets only the fields it asks for, so write `__typename` into every union
+selection, or every switch above falls through:
+
+```graphql
+mutation Submit($q: ID!, $k: String!) {
+  submitActivation(input: { quoteId: $q, idempotencyKey: $k }) {
+    __typename
+    ... on Order { id status }
+    ... on UserError { code message }
+  }
+}
+```
+
+With codegen, `nonOptionalTypename: true` (section 3) types it as required but does not add it to
+the document: the field still has to be in the query.
+
 ```ts
 const r = data.submitActivation;
 if (r.__typename === 'Order') navigate(`/done/${r.id}`);
@@ -334,7 +378,8 @@ else setError(r.message);
 | `INTERNAL_SERVER_ERROR` | Masked unexpected error; logged server-side with a request id | Generic error |
 
 Limits worth knowing: 120 requests per minute per IP; 5 sign-in codes per email and 20 per IP per
-15 minutes; 10 voucher attempts per 10 minutes; query depth 10, aliases 20, cost 8000.
+15 minutes (for `@nimbus.example` addresses: no per-email limit, 60 per IP); 10 voucher and 10
+account-promo attempts per 10 minutes; query depth 10, aliases 20, cost 8000.
 
 ---
 
@@ -348,13 +393,18 @@ even if the first response was lost.
   it on every retry of that attempt.
 - Create a new key only once the attempt succeeds or the user changes the order.
 - Web: `crypto.randomUUID()`. React Native: `expo-crypto`'s `randomUUID()`.
+- After `PaymentDeclinedError` on `submitActivation`, let the customer pick another card
+  (`SetQuotePaymentMethod`) and submit the **same quote** again. The charge is keyed by quote and
+  card, so the new card gets a fresh attempt, while retrying the declined card replays the decline.
+  Only one order is ever placed per quote.
 
 ---
 
 ## 9. Mapping today's mocks to operations
 
-Plan IDs (`trial`, `drizzle`, `breeze`, `gale`, `storm`), add-on IDs, device IDs and SKUs
-(`LUMIO-ONE-PRO-SLATE-256`, …) match Activate's catalogue, so stored selections carry over.
+Plan IDs (`trial`, `drizzle`, `breeze`, `gale`, `storm`), add-on IDs, device IDs, colour ids and
+SKUs (`LUMIO-ONE-MIDNIGHT-128`, …) match Activate's catalogue, so stored selections carry over.
+SKUs with the old colour ids (`LUMIO-ONE-DUSK-128`) still resolve to the renamed ones.
 Money is `Money { cents amount formatted currency }`: show `formatted` and compute with `cents`.
 
 ### Activate (web)
@@ -364,14 +414,16 @@ Money is `Money { cents amount formatted currency }`: show `formatted` and compu
 | `flow.planId`, quote + 30-minute expiry in localStorage | `StartActivation` → `Quote { id nextStep expiresAt secondsUntilExpiry }`. Keep only `quoteId` locally and resume with `OpenQuote` (or `Quote(id)`). Renew with `RenewQuote` |
 | Sign-in step | Section 5. An anonymous quote is claimed by the first signed-in call that uses it |
 | SIM choice + availability rules (`simBlocker`) | `SelectSim { option: ESIM \| SHIP \| HAVE_SIM, iccid }`; `CheckSim(iccid)` for the have-a-SIM field |
-| Phone (BYOD / buy) | `CheckDevice(imei)`, `Devices` |
-| Shipping | `SetShippingAddress` |
+| Phone (BYOD / buy) | `CheckDevice(imei)`, `Devices`; buy one with the line via `SetQuoteDevice { sku, financing }` (or `deviceSku` on `StartActivation`) |
+| Number choice | `AvailableNumbers(areaCode)` → `SelectPhoneNumber` (or `phoneNumber` on `StartActivation`) |
+| Shipping | `SetShippingAddress` (needed for a shipped SIM or a phone) |
 | Payment, promo, voucher | Tokenize the card at `/api/mock/payments/v1/tokens`, then `AddPaymentMethod { token }` → `SetQuotePaymentMethod`; `ApplyPromoCode` / `RemovePromoCode`; `CheckPromo` for inline validation |
 | Finish (QR, badges, eSIM) | `SubmitActivation` → `Order`; then `OrderUpdated` + `EsimProfileUpdated`; `RetryEsimInstall` |
 | Account dashboard | `Me` (account, subscriptions, usage meters, balance, payment methods); `UsageHistory`; `Transactions`; `Notifications` + `MarkNotificationsRead` |
 | Add-on cart, funds, autopay, card | `AddOns`, `PurchaseAddOn`, `AddFunds`, `SetAutopay`, `SetDefaultPaymentMethod`, `RemovePaymentMethod` |
 | Plan change | `ChangePlan { timing: NOW \| NEXT_CYCLE }`, `CancelPendingPlanChange` |
-| Promos, vouchers, referral | `RedeemVoucher`, `Referral`, `InviteFriend` |
+| Promos, vouchers, referral | `ApplyAccountPromo`, `RedeemVoucher`, `Referral`, `InviteFriend` |
+| Current phone on the account | `Subscription.device` |
 | Mobile / landline transfer | `PortProviders`, `PortEligibility`, `SubmitPortRequest`, `PortRequestUpdated` |
 | Phone upgrade | `UpgradeEligibility`, `UpgradeOptions`, `TradeInQuote`, `FinancingQuote`, `PlaceUpgradeOrder`, `Order` / `OrderUpdated` for the tracker |
 | Demo controls (expire quote, take SIM options offline) | `SetServiceFault(service, mode: SLOW \| FLAKY \| DOWN \| REJECT \| NONE)`, `ServiceHealth`, `ResetDemoData` |
@@ -381,19 +433,19 @@ Money is `Money { cents amount formatted currency }`: show `formatted` and compu
 | Mock function | API |
 |---|---|
 | `signIn`, `sendOtp`, `verifyOtp` | `RequestSignInCode`, `VerifySignInCode` |
-| `suggestNumbers(areaCode)` | `AvailableNumbers(areaCode)` |
+| `suggestNumbers(areaCode)` | `AvailableNumbers(areaCode)`, then `SelectPhoneNumber` to keep the pick |
 | `checkPortEligibility(number)` | `PortEligibility(phoneNumber)` (numbers ending 0000 are ineligible, same as the mock) |
 | `chargeCard(card, amount)` | `AddPaymentMethod` + `AddFunds` (top-up) or `SubmitActivation` (checkout) |
 | `redeemVoucher(pin)` | `RedeemVoucher(code)` |
-| `validatePromo(code)` | `CheckPromo(code)` |
+| `validatePromo(code)` | `ApplyAccountPromo(code)` on the account; `CheckPromo(code)` / `ApplyPromoCode` at checkout |
 | `checkEsimStatus()` | `EsimProfile` / `EsimProfileUpdated`, `RetryEsimInstall` |
 
 ### Demo values that differ
 
 | | Mocks today | API |
 |---|---|---|
-| Promo codes | Nimbus: `CLOUD9`, `WELCOME10` (10%), `SKYHIGH` | `WELCOME10` ($10 off), `HALFOFF`, `FREESIM`, `VOUCHER25` |
-| Vouchers | `1111222233334444` → $25, `5555666677778888` → $50 | Same two, plus `GIFT10`, `GIFT25` |
+| Promo codes | Nimbus: `CLOUD9`, `WELCOME10` (10%), `SKYHIGH` (20% off add-ons) | Checkout: `WELCOME10` ($10 off), `HALFOFF`, `FREESIM`, `VOUCHER25`. Account: `CLOUD9` ($9 credit), `SKYHIGH` (20% of the plan as credit), and the checkout codes as credit |
+| Vouchers | `1111222233334444` → $25, `5555666677778888` → $50 | Same two, plus `GIFT10`, `GIFT25`; each works once per customer |
 | Test cards | 4242… works, …0002 declines | Same, plus …9995 insufficient funds, …0119 flaky (the processor drops the first response; the retry with the same key finds the charge) |
 
 Update the in-app hints (`PROMO_HINT` and similar) when a screen switches to the API, or read them

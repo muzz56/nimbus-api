@@ -34,6 +34,20 @@ mutation ApplyPromoCode($input: QuotePromoInput!) {
   }
 }
 
+mutation SelectPhoneNumber($input: SelectPhoneNumberInput!) {
+  selectPhoneNumber(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
+mutation SetQuoteDevice($input: QuoteDeviceInput!) {
+  setQuoteDevice(input: $input) {
+    ... on Quote { ...QuoteFields }
+    ...UserErrorFields
+  }
+}
+
 mutation RemovePromoCode($quoteId: ID!) {
   removePromoCode(quoteId: $quoteId) {
     ... on Quote { ...QuoteFields }

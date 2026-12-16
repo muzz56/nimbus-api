@@ -131,6 +131,8 @@ export const typeDefs = /* GraphQL */ `
     id: ID!
     name: String!
     hex: String!
+    "Ids this finish had before the brand-safe rename (e.g. dusk for midnight). SKUs built from them still work."
+    legacyIds: [ID!]!
   }
 
   "A purchasable variant. Price and stock come from the inventory service."
@@ -214,6 +216,8 @@ export const typeDefs = /* GraphQL */ `
     "The newest open activation quote, for resuming a checkout."
     openQuote: Quote
     demoFaults: [ServiceFault!]!
+    "Demo data only: when this account and everything in it is deleted. Each sign-in or refresh pushes it back. Null for real accounts."
+    sandboxExpiresAt: DateTime
   }
 
   type AuthPayload {
@@ -257,6 +261,36 @@ export const typeDefs = /* GraphQL */ `
     autopay: Boolean!
     subscriptions: [Subscription!]!
     transactions(first: Int = 20, after: String): TransactionConnection!
+    "Promo codes applied to this account with applyAccountPromo, newest first."
+    appliedPromos: [AppliedPromo!]!
+  }
+
+  type AppliedPromo {
+    code: String!
+    label: String!
+    "Credit added to the balance."
+    credit: Money!
+    appliedAt: DateTime!
+  }
+
+  type DeviceFinancing {
+    monthlyPayment: Money!
+    monthsLeft: Int!
+    "Still to pay: monthlyPayment x monthsLeft."
+    remaining: Money!
+  }
+
+  "The phone on a line."
+  type LineDevice {
+    sku: ID!
+    device: Device!
+    color: DeviceColor
+    storageGb: Int!
+    storageLabel: String!
+    "When it arrived. Null if unknown."
+    since: DateTime
+    "Null when the phone is paid off or was bought outright."
+    financing: DeviceFinancing
   }
 
   enum SubscriptionStatus {
@@ -280,6 +314,8 @@ export const typeDefs = /* GraphQL */ `
     usage: UsageSummary!
     usageHistory(days: Int = 30): [DailyUsage!]!
     addOns: [OwnedAddOn!]!
+    "The phone on this line, if Nimbus knows it (bought with an activation or an upgrade, or seeded)."
+    device: LineDevice
   }
 
   type UsageMeter {
@@ -476,6 +512,20 @@ export const typeDefs = /* GraphQL */ `
     SUBMITTED
   }
 
+  "A phone bought with an activation."
+  type QuoteDevice {
+    sku: ID!
+    device: Device!
+    color: DeviceColor
+    storageGb: Int!
+    storageLabel: String!
+    price: Money!
+    "True: 0% APR monthly payments. False: paid in full today."
+    financing: Boolean!
+    monthlyPayment: Money
+    months: Int
+  }
+
   "A resumable activation checkout. It expires after a period of inactivity."
   type Quote {
     id: ID!
@@ -483,6 +533,10 @@ export const typeDefs = /* GraphQL */ `
     plan: Plan!
     simOption: SimOption
     iccid: String
+    "The number chosen from availableNumbers. Null means one is assigned at activation."
+    phoneNumber: String
+    "A phone bought with the activation. It ships, so the quote needs a shipping address."
+    device: QuoteDevice
     shippingAddress: Address
     paymentMethod: PaymentMethod
     promoCode: String
@@ -664,6 +718,7 @@ export const typeDefs = /* GraphQL */ `
   }
 
   union VoucherResult = Account | InvalidCodeError | ValidationError
+  union AccountPromoResult = Account | InvalidCodeError | ValidationError
 
   enum ReferralStatus {
     INVITED
@@ -759,6 +814,25 @@ export const typeDefs = /* GraphQL */ `
   input StartActivationInput {
     planId: ID!
     promoCode: String
+    "Optional: a number from availableNumbers."
+    phoneNumber: String
+    "Optional: a phone to buy with the line (a DeviceVariant sku)."
+    deviceSku: ID
+    "With deviceSku: pay over 24 months at 0% APR instead of in full today."
+    deviceFinancing: Boolean = false
+  }
+
+  input SelectPhoneNumberInput {
+    quoteId: ID!
+    "A number from availableNumbers, or null to have one assigned."
+    phoneNumber: String
+  }
+
+  input QuoteDeviceInput {
+    quoteId: ID!
+    "A DeviceVariant sku, or null to remove the phone."
+    sku: ID
+    financing: Boolean = false
   }
 
   input SelectSimInput {
@@ -917,8 +991,10 @@ export const typeDefs = /* GraphQL */ `
     checkSim(iccid: String!): SimCheck!
     "Checks a promo code, optionally against a quote's plan and SIM choice."
     checkPromo(code: String!, quoteId: ID): PromoCheck!
-    "Suggested new phone numbers in an area code."
+    "Up to four free numbers in an area code (from other area codes if it is full). Pass one to startActivation or selectPhoneNumber."
     availableNumbers(areaCode: String!): [String!]!
+    "Demo: SIM card numbers (ICCIDs) from the warehouse pool that are free to use with HAVE_SIM right now."
+    demoSims(first: Int = 5): [String!]!
     "Whether a number can be transferred to Nimbus."
     portEligibility(phoneNumber: String!, kind: PortKind = MOBILE): PortEligibility!
 
@@ -966,6 +1042,10 @@ export const typeDefs = /* GraphQL */ `
     removePromoCode(quoteId: ID!): QuoteResult!
     "Chooses which saved card pays for the activation and future renewals."
     setQuotePaymentMethod(input: QuotePaymentInput!): QuoteResult!
+    "Chooses a number from availableNumbers for the new line, or clears the choice."
+    selectPhoneNumber(input: SelectPhoneNumberInput!): QuoteResult!
+    "Adds a phone to the activation (paid today or financed), or removes it."
+    setQuoteDevice(input: QuoteDeviceInput!): QuoteResult!
     "Extends an expired or expiring quote and re-prices it."
     renewQuote(quoteId: ID!): QuoteResult!
     "Charges the card and places the activation order. Safe to retry with the same idempotency key."
@@ -998,8 +1078,10 @@ export const typeDefs = /* GraphQL */ `
     setAutopay(enabled: Boolean!, paymentMethodId: ID): Account!
     "Charges a card and credits the balance. Clears a payment-due status once the balance is paid."
     addFunds(input: AddFundsInput!): PaymentResult!
-    "Redeems a single-use voucher onto the balance."
+    "Redeems a voucher onto the balance. Demo codes (GIFT10, GIFT25, ...) work once per customer."
     redeemVoucher(code: String!): VoucherResult!
+    "Applies a promo code to the account as balance credit, once per code: CLOUD9 ($9), SKYHIGH (20% of the plan), or a checkout code like WELCOME10."
+    applyAccountPromo(code: String!): AccountPromoResult!
     "Switches plan now (difference charged to the balance) or at the next cycle."
     changePlan(input: ChangePlanInput!): Subscription!
     "Cancels a plan change scheduled for the next cycle."
@@ -1012,7 +1094,7 @@ export const typeDefs = /* GraphQL */ `
     updateProfile(input: UpdateProfileInput!): Customer!
 
     # --- demo
-    "Restores the signed-in customer's data to its seeded state."
+    "Restores the signed-in customer's data to its seeded state (a demo sandbox gets its fixture back)."
     resetDemoData: Customer!
     "Demo: make a mock downstream service misbehave for your requests only."
     setServiceFault(service: ServiceName!, mode: FaultMode!): [ServiceFault!]!
@@ -1020,8 +1102,10 @@ export const typeDefs = /* GraphQL */ `
 
   """
   Live status over Server-Sent Events (GraphQL over SSE). Each stream emits the current
-  state first, then every change, and completes at a terminal state or after about 50 s.
-  Clients that cannot hold a connection should poll the matching query instead.
+  state first, then every change, and completes at a terminal state or after about 110 s
+  (long enough for a shipped or picked-up order in the demo). If a stream completes and the
+  last value has isTerminal false, subscribe again. Clients that cannot hold a connection
+  should poll the matching query instead.
   (Named Realtime because Subscription is the mobile line type.)
   """
   type Realtime {

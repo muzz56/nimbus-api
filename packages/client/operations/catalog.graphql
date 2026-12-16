@@ -14,7 +14,7 @@ query Devices($maker: String) {
     blurb
     specs
     foldable
-    colors { id name hex }
+    colors { id name hex legacyIds }
     fromPrice { ...MoneyFields }
     variants { sku colorId storageGb storageLabel price { ...MoneyFields } inStock }
   }
@@ -39,6 +39,10 @@ query CheckPromo($code: String!, $quoteId: ID) {
 
 query AvailableNumbers($areaCode: String!) {
   availableNumbers(areaCode: $areaCode)
+}
+
+query DemoSims($first: Int) {
+  demoSims(first: $first)
 }
 
 query TestCards {

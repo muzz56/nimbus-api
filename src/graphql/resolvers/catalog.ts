@@ -1,6 +1,6 @@
 import { AREA_CODES, DEMO_USERS, LANDLINE_PROVIDERS, MOBILE_PROVIDERS, STORES } from '../../domain/fixtures';
 import { promoBlocker, type SimChoice } from '../../domain/pricing';
-import { uniquePhoneNumber } from '../../domain/sync';
+import { freePhoneNumbers } from '../../domain/sync';
 import { gqlError } from '../../errors';
 import { luhnValid } from '../../services/kit';
 import { TEST_CARDS } from '../../services/payments';
@@ -60,9 +60,18 @@ export const catalogQueries = {
 
   availableNumbers: async (_: unknown, { areaCode }: { areaCode: string }, ctx: GraphQLContext) => {
     const ac = AREA_CODES.includes(areaCode) ? areaCode : AREA_CODES[0];
-    const set = new Set<string>();
-    while (set.size < 4) set.add(await uniquePhoneNumber(ctx, ac));
-    return [...set];
+    // Four free numbers, from other area codes if this one is full.
+    return freePhoneNumbers(ctx, ac, 4);
+  },
+
+  demoSims: async (_: unknown, { first }: { first?: number }, ctx: GraphQLContext) => {
+    const cards = await ctx.db.simCard.findMany({
+      where: { status: 'AVAILABLE', iccid: { startsWith: '89999' } },
+      orderBy: { iccid: 'asc' },
+      take: Math.min(Math.max(first ?? 5, 1), 20),
+      select: { iccid: true },
+    });
+    return cards.map((c) => c.iccid);
   },
 
   portEligibility: async (_: unknown, args: { phoneNumber: string; kind: string }, ctx: GraphQLContext) => {

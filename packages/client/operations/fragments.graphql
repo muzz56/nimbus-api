@@ -39,6 +39,18 @@ fragment QuoteFields on Quote {
   plan { ...PlanFields }
   simOption
   iccid
+  phoneNumber
+  device {
+    sku
+    device { id name }
+    color { id name hex }
+    storageGb
+    storageLabel
+    price { ...MoneyFields }
+    financing
+    monthlyPayment { ...MoneyFields }
+    months
+  }
   shippingAddress { name line1 line2 city state zip }
   paymentMethod { ...PaymentMethodFields }
   promoCode

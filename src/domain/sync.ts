@@ -10,6 +10,7 @@
 import type { EsimProfile, Order, OrderStatus, PortRequest, Prisma } from '@prisma/client';
 import { getConfig } from '../config';
 import { DomainRejection, ServiceError } from '../errors';
+import { AREA_CODES } from './fixtures';
 import type { GraphQLContext } from '../graphql/context';
 import { notify } from './notify';
 
@@ -36,6 +37,11 @@ export interface OrderDetails {
   sku?: string;
   esimAttempt?: number;
   storeId?: string;
+  /** Activation: a number the customer chose. */
+  phoneNumber?: string | null;
+  financing?: boolean;
+  months?: number;
+  monthlyDeviceCents?: number;
   [k: string]: unknown;
 }
 
@@ -120,27 +126,31 @@ export async function provisionEsim(ctx: Ctx, order: Order, attempt: number) {
 async function targetStatus(ctx: Ctx, order: Order): Promise<{ status: OrderStatus; patch?: Prisma.OrderUpdateInput }> {
   const details = order.details as OrderDetails;
 
-  if (order.type === 'ACTIVATION' && details.simOption === 'ESIM') {
+  const esimInstalled = async () => {
     let profile = await ctx.loaders.esimByOrder.load(order.id);
     if (!profile) {
       // The provisioning call failed when the order was placed: try again with the same key.
       profile = await provisionEsim(ctx, order, details.esimAttempt ?? 1).catch(swallow(ctx, 'esim-provision'));
-      if (!profile) return { status: 'PROCESSING' };
+      if (!profile) return false;
     }
     profile = await syncEsim(ctx, profile);
-    return { status: profile.status === 'INSTALLED' ? 'COMPLETED' : 'PROCESSING' };
+    return profile.status === 'INSTALLED';
+  };
+
+  if (order.type === 'ACTIVATION' && details.simOption === 'ESIM' && !details.sku) {
+    return { status: (await esimInstalled()) ? 'COMPLETED' : 'PROCESSING' };
   }
 
-  if (order.type === 'ACTIVATION' && details.simOption === 'HAVE_SIM') {
+  if (order.type === 'ACTIVATION' && details.simOption === 'HAVE_SIM' && !details.sku) {
     // Network activation of a SIM the customer already has: no shipment, done in seconds.
     return { status: Date.now() - order.placedAt.getTime() > 3000 * getConfig().timelineScale ? 'COMPLETED' : 'PROCESSING' };
   }
 
-  // Everything else ships or waits for pickup.
+  // Everything else ships or waits for pickup (an activation with a phone ships the phone).
   let shipmentId = order.shipmentId;
   let patch: Prisma.OrderUpdateInput | undefined;
   if (!shipmentId) {
-    const kind = order.type === 'ACTIVATION' ? 'SIM' : details.storeId ? 'PICKUP' : 'DEVICE';
+    const kind = details.storeId ? 'PICKUP' : details.sku ? 'DEVICE' : 'SIM';
     const created = await ctx.adapters.inventory.createShipment(kind, `ship:${order.id}`).catch(swallow(ctx, 'shipment'));
     if (!created) return { status: 'PROCESSING' };
     shipmentId = created.shipmentId;
@@ -157,7 +167,10 @@ async function targetStatus(ctx: Ctx, order: Order): Promise<{ status: OrderStat
     DELIVERED: 'COMPLETED',
     PICKED_UP: 'COMPLETED',
   };
-  return { status: map[shipment.status] ?? 'PROCESSING', patch };
+  let status = map[shipment.status] ?? 'PROCESSING';
+  // A phone with an eSIM activation: done once the phone arrives and the eSIM is installed.
+  if (status === 'COMPLETED' && order.type === 'ACTIVATION' && details.simOption === 'ESIM' && !(await esimInstalled())) status = 'SHIPPED';
+  return { status, patch };
 }
 
 export async function syncOrder(ctx: Ctx, order: Order): Promise<Order> {
@@ -172,7 +185,7 @@ export async function syncOrder(ctx: Ctx, order: Order): Promise<Order> {
   const to = ORDER_FLOW.indexOf(status);
   const details = order.details as OrderDetails;
   const pickup = !!details.storeId;
-  const ships = !pickup && (order.type === 'UPGRADE' || details.simOption === 'SHIP');
+  const ships = !pickup && (order.type === 'UPGRADE' || details.simOption === 'SHIP' || !!details.sku);
   const steps = ORDER_FLOW.slice(from + 1, to + 1).filter((s) => {
     if (s === 'READY_FOR_PICKUP') return pickup;
     if (s === 'SHIPPED' || s === 'DELIVERED') return ships;
@@ -201,25 +214,81 @@ async function onOrderCompleted(ctx: Ctx, order: Order) {
       const number = sub.phoneNumber ?? (await uniquePhoneNumber(ctx, (details.areaCode as string) ?? '206'));
       await ctx.db.subscription.update({
         where: { id: sub.id },
-        data: { status: 'ACTIVE', activatedAt: new Date(), cycleStart: new Date(), phoneNumber: number },
+        data: { status: 'ACTIVE', activatedAt: new Date(), cycleStart: new Date(), phoneNumber: number, ...deviceOnLine(details) },
       });
       await ctx.db.simCard.updateMany({ where: { customerId: customer.id, status: 'ASSIGNED' }, data: { status: 'ACTIVE' } });
       await notify(ctx, customer, { title: 'Welcome to Nimbus', body: `Your line ${formatPhone(number)} is active.`, template: 'line_activated', data: { orderNumber: order.number } });
       return;
     }
   }
-  if (order.type === 'UPGRADE')
+  if (order.type === 'UPGRADE') {
+    if (details.subscriptionId) await ctx.db.subscription.updateMany({ where: { id: details.subscriptionId }, data: deviceOnLine(details) });
     await notify(ctx, customer, { title: 'Your new phone has arrived', body: `Order ${order.number} is complete. Enjoy your new phone.`, template: 'upgrade_completed' });
+  }
 }
 
-export async function uniquePhoneNumber(ctx: Pick<Ctx, 'db'>, areaCode: string) {
-  for (let i = 0; i < 20; i++) {
-    // 555-0100 to 555-0199 is reserved for fictional use.
-    const candidate = `${areaCode}5550${100 + Math.floor(Math.random() * 100)}`;
-    const taken = await ctx.db.subscription.findFirst({ where: { phoneNumber: candidate } });
-    if (!taken) return candidate;
+/** Subscription columns for the phone an order delivered, or nothing if it had no phone. */
+function deviceOnLine(details: OrderDetails) {
+  if (!details.sku) return {};
+  return {
+    deviceSku: details.sku,
+    deviceSince: new Date(),
+    deviceMonthlyCents: details.financing ? (details.monthlyDeviceCents ?? null) : null,
+    deviceMonths: details.financing ? (details.months ?? null) : null,
+  };
+}
+
+// ------------------------------------------------------------------ phone numbers
+
+/** 555-0100 to 555-0199 is reserved for fictional use: 100 numbers in each area code. */
+const fictionalNumbers = (areaCode: string) => Array.from({ length: 100 }, (_, i) => `${areaCode}55501${String(i).padStart(2, '0')}`);
+export const isFictionalNumber = (n: string) => /^[2-9]\d{2}55501\d{2}$/.test(n);
+
+const shuffled = <T>(xs: T[]) => {
+  const a = [...xs];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
   }
-  return `${areaCode}555${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+  return a;
+};
+
+/** Numbers on a line that is not cancelled, or held by someone's open quote. One query each. */
+async function takenNumbers(ctx: Pick<Ctx, 'db'>, areaCodes: string[], exceptQuoteId?: string) {
+  const byPrefix = areaCodes.map((ac) => ({ phoneNumber: { startsWith: `${ac}55501` } }));
+  const [subs, quotes] = await Promise.all([
+    ctx.db.subscription.findMany({ where: { status: { not: 'CANCELLED' }, OR: byPrefix }, select: { phoneNumber: true } }),
+    ctx.db.quote.findMany({
+      where: { status: 'OPEN', expiresAt: { gt: new Date() }, OR: byPrefix, ...(exceptQuoteId ? { id: { not: exceptQuoteId } } : {}) },
+      select: { phoneNumber: true },
+    }),
+  ]);
+  return new Set([...subs, ...quotes].map((r) => r.phoneNumber!));
+}
+
+/**
+ * Up to `count` free numbers, from the requested area code first and then the others.
+ * Expired demo sandboxes are deleted, so their numbers come back to the pool.
+ */
+export async function freePhoneNumbers(ctx: Pick<Ctx, 'db'>, areaCode: string, count: number) {
+  const codes = [areaCode, ...AREA_CODES.filter((c) => c !== areaCode)];
+  const taken = await takenNumbers(ctx, codes);
+  const out: string[] = [];
+  for (const ac of codes) {
+    out.push(...shuffled(fictionalNumbers(ac).filter((n) => !taken.has(n))).slice(0, count - out.length));
+    if (out.length >= count) break;
+  }
+  return out;
+}
+
+export async function isPhoneNumberFree(ctx: Pick<Ctx, 'db'>, n: string, exceptQuoteId?: string) {
+  return !(await takenNumbers(ctx, [n.slice(0, 3)], exceptQuoteId)).has(n);
+}
+
+/** A free number for a new line. Never fails: if all 600 are taken, a demo line shares one. */
+export async function uniquePhoneNumber(ctx: Pick<Ctx, 'db'>, areaCode: string) {
+  const [n] = await freePhoneNumbers(ctx, areaCode, 1);
+  return n ?? fictionalNumbers(areaCode)[Math.floor(Math.random() * 100)];
 }
 
 export const formatPhone = (d: string) => (d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : d);

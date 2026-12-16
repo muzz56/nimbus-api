@@ -20,7 +20,7 @@ Fictional brand and data. Built with AI-assisted engineering (Claude Code).
 | Real-time | GraphQL subscriptions over Server-Sent Events, with a polling fallback |
 | Auth | Email + one-time code, JWT access tokens, rotating refresh tokens with reuse detection |
 | Resilience | Per-call timeouts, retries with exponential backoff and jitter, idempotency keys, circuit breakers, typed error mapping |
-| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 100 Vitest tests |
+| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 119 Vitest tests |
 
 ## Architecture
 
@@ -83,7 +83,7 @@ flowchart LR
   are read (`src/domain/sync.ts`). Side effects such as activating the line or sending a notification
   run only for the caller whose conditional update wins, so concurrent readers never double-fire them.
 - **Subscriptions degrade gracefully.** A stream emits the current state, then every change, and closes
-  at a terminal state or after about 50 seconds (a serverless time limit). Each order, eSIM profile and
+  at a terminal state or after about 110 seconds (under the 120-second function limit). Each order, eSIM profile and
   port request has an `isTerminal` flag, so a client that cannot hold a connection polls the matching query.
 
 ### Activation request path
@@ -107,7 +107,7 @@ sequenceDiagram
   E-->>G: 202 REQUESTED
   G-->>C: Order { status: PROCESSING, esimProfile }
   C->>G: subscription orderUpdated (SSE)
-  loop until terminal or ~50 s
+  loop until terminal or ~110 s
     G->>E: GET /v1/profiles/:id
     G-->>C: Order { status, esimProfile.status }
   end
@@ -117,12 +117,12 @@ sequenceDiagram
 
 | Journey | Operations |
 | --- | --- |
-| Activation | `plans` → `startActivation` → `requestSignInCode` / `verifySignInCode` → `selectSim` (`ESIM`, `SHIP`, `HAVE_SIM` + `checkSim`) → `setShippingAddress` → `addPaymentMethod` → `setQuotePaymentMethod` → `applyPromoCode` → `submitActivation` → `orderUpdated` / `order`, `retryEsimInstall` |
+| Activation | `plans` → `startActivation` → `requestSignInCode` / `verifySignInCode` → `availableNumbers` + `selectPhoneNumber` (optional) → `setQuoteDevice` (optional phone, paid or financed) → `selectSim` (`ESIM`, `SHIP`, `HAVE_SIM` + `checkSim` / `demoSims`) → `setShippingAddress` → `addPaymentMethod` → `setQuotePaymentMethod` → `applyPromoCode` → `submitActivation` → `orderUpdated` / `order`, `retryEsimInstall` |
 | Resume and expiry | `me.openQuote`, `quote(id)`, `Quote.nextStep`, `Quote.secondsUntilExpiry`, `QuoteExpiredError`, `renewQuote` |
 | Phone upgrade | `upgradeEligibility` → `devices` (variants priced and stocked by the inventory service) → `tradeInQuote` → `financingQuote` → `placeUpgradeOrder` (ship or pickup) → `order.tracking`, `orderUpdated`, `cancelOrder` (refund) |
 | Number port-in | `portEligibility` → `submitPortRequest` → `portRequestUpdated` / `portRequest` (rejections carry a reason) |
-| Account | `me` (usage meters, daily usage, add-ons, ledger), `purchaseAddOn`, `setAutopay`, `addFunds`, `redeemVoucher`, `changePlan` (now or next cycle), payment methods, `inviteFriend`, notifications |
-| Demo tools | `demoUsers`, `testCards`, `resetDemoData`, `setServiceFault`, `serviceHealth` |
+| Account | `me` (usage meters, daily usage, add-ons, ledger, the phone on each line), `purchaseAddOn`, `setAutopay`, `addFunds`, `redeemVoucher`, `applyAccountPromo`, `changePlan` (now or next cycle), payment methods, `inviteFriend`, notifications |
+| Demo tools | `demoUsers`, `testCards`, `demoSims`, `resetDemoData`, `setServiceFault`, `serviceHealth` |
 
 ## Error model
 
@@ -179,14 +179,26 @@ breaker keyed to you, so other visitors are unaffected):
 | `jo@nimbus.example` | New customer with no line: run the activation flow |
 | `sam@nimbus.example` | Payment due, with a card that declines: failure and recovery paths |
 
-Any other email signs up a new customer. In demo mode `requestSignInCode` returns the code as `demoCode`.
+Each sign-in as one of these three gets a **private sandbox**: a fresh copy of the seeded account that
+nobody else sees, so two people can explore Alex at once. A sandbox lives an hour after its last sign-in
+or token refresh, then it is deleted and its SIM card, number and vouchers go back to the pool
+(`me.sandboxExpiresAt` says when). Any other `@nimbus.example` address is a throwaway demo account
+kept for a day after last use; any other address signs up a real customer. In demo mode
+`requestSignInCode` returns the code as `demoCode`.
+
+Sign-in codes are limited to 5 per address and 20 per IP every 15 minutes. `@nimbus.example`
+addresses skip the per-address limit, so the public demo buttons keep working, and share a looser
+60 per IP.
 
 | Input | Values |
 | --- | --- |
 | Test cards (only these tokenize) | `4242 4242 4242 4242` succeeds · `4000 0000 0000 0002` declines · `4000 0000 0000 9995` insufficient funds · `4000 0000 0000 0119` processor drops the first response · see `testCards` |
 | Checkout promos | `WELCOME10` ($10 off first month) · `HALFOFF` · `FREESIM` (shipped SIM only) · `VOUCHER25` ($25 balance credit) |
-| Account vouchers | `GIFT10`, `GIFT25`, `1111 2222 3333 4444`, `5555 6666 7777 8888` (single use, refreshed on deploy) |
-| Your own SIM | Any Luhn-valid 20-digit ICCID starting with 89, e.g. `8999 9000 0000 0000 0015` |
+| Account promos (`applyAccountPromo`) | `CLOUD9` ($9 credit) · `SKYHIGH` (20% of the plan as credit) · `WELCOME10`, `HALFOFF`, `VOUCHER25` also work · once per account |
+| Account vouchers | `GIFT10`, `GIFT25`, `1111 2222 3333 4444`, `5555 6666 7777 8888` (once per customer) |
+| Your own SIM | Any Luhn-valid 20-digit ICCID starting with 89, e.g. `8999 9000 0000 0000 0015`. The warehouse pool has 500 demo cards; `demoSims` lists free ones |
+| Phone numbers | `availableNumbers` offers free numbers in the fictional 555-0100 to 555-0199 range (600 across six area codes; expired sandboxes give theirs back) |
+| Phone finishes | Brand-safe ids (`midnight`, `glacier`, `carbon`, `obsidian`, ...). Old ids (`dusk`, `aurora`, `ink`, `night`) still work in SKUs and are listed in `DeviceColor.legacyIds` |
 | Port-in rules | Numbers ending `0000` are not portable · account number `000000` does not match · PIN `0000` is wrong |
 | IMEI check | TACs `35874211` (compatible, eSIM), `35102233` (no eSIM), `01234567` (incompatible), `35990011` (locked) |
 
@@ -276,7 +288,8 @@ npm run docs:schema # regenerate docs/SCHEMA.md and the reference below
 | `checkDevice(imei: String!)` | `DeviceCompatibility!` | Bring-your-own-phone check by IMEI (15 digits). |
 | `checkSim(iccid: String!)` | `SimCheck!` | Validates a SIM number (ICCID) and whether it is free to use. |
 | `checkPromo(code: String!, quoteId: ID)` | `PromoCheck!` | Checks a promo code, optionally against a quote's plan and SIM choice. |
-| `availableNumbers(areaCode: String!)` | `[String!]!` | Suggested new phone numbers in an area code. |
+| `availableNumbers(areaCode: String!)` | `[String!]!` | Up to four free numbers in an area code (from other area codes if it is full). Pass one to startActivation or selectPhoneNumber. |
+| `demoSims(first: Int)` | `[String!]!` | Demo: SIM card numbers (ICCIDs) from the warehouse pool that are free to use with HAVE_SIM right now. |
 | `portEligibility(phoneNumber: String!, kind: PortKind)` | `PortEligibility!` | Whether a number can be transferred to Nimbus. |
 | `me` | `Customer` | The signed-in customer, or null. |
 | `quote(id: ID!)` | `Quote` | A quote by id. Anonymous quotes can be read by anyone with the id until a customer claims them. |
@@ -302,6 +315,8 @@ npm run docs:schema # regenerate docs/SCHEMA.md and the reference below
 | `applyPromoCode(input: QuotePromoInput!)` | `QuoteResult!` | Applies a checkout promo; returns InvalidCodeError with the reason if it does not apply. |
 | `removePromoCode(quoteId: ID!)` | `QuoteResult!` | Removes the promo from a quote. |
 | `setQuotePaymentMethod(input: QuotePaymentInput!)` | `QuoteResult!` | Chooses which saved card pays for the activation and future renewals. |
+| `selectPhoneNumber(input: SelectPhoneNumberInput!)` | `QuoteResult!` | Chooses a number from availableNumbers for the new line, or clears the choice. |
+| `setQuoteDevice(input: QuoteDeviceInput!)` | `QuoteResult!` | Adds a phone to the activation (paid today or financed), or removes it. |
 | `renewQuote(quoteId: ID!)` | `QuoteResult!` | Extends an expired or expiring quote and re-prices it. |
 | `submitActivation(input: SubmitActivationInput!)` | `OrderResult!` | Charges the card and places the activation order. Safe to retry with the same idempotency key. |
 | `retryEsimInstall(orderId: ID!)` | `EsimResult!` | Requests a fresh eSIM profile for an activation order whose download failed. |
@@ -314,13 +329,14 @@ npm run docs:schema # regenerate docs/SCHEMA.md and the reference below
 | `purchaseAddOn(input: PurchaseAddOnInput!)` | `OrderResult!` | Buys an add-on for this cycle with the account balance or the default card. |
 | `setAutopay(enabled: Boolean!, paymentMethodId: ID)` | `Account!` | Turns auto-pay on (requires a card) or off. |
 | `addFunds(input: AddFundsInput!)` | `PaymentResult!` | Charges a card and credits the balance. Clears a payment-due status once the balance is paid. |
-| `redeemVoucher(code: String!)` | `VoucherResult!` | Redeems a single-use voucher onto the balance. |
+| `redeemVoucher(code: String!)` | `VoucherResult!` | Redeems a voucher onto the balance. Demo codes (GIFT10, GIFT25, ...) work once per customer. |
+| `applyAccountPromo(code: String!)` | `AccountPromoResult!` | Applies a promo code to the account as balance credit, once per code: CLOUD9 ($9), SKYHIGH (20% of the plan), or a checkout code like WELCOME10. |
 | `changePlan(input: ChangePlanInput!)` | `Subscription!` | Switches plan now (difference charged to the balance) or at the next cycle. |
 | `cancelPendingPlanChange(subscriptionId: ID!)` | `Subscription!` | Cancels a plan change scheduled for the next cycle. |
 | `inviteFriend(email: String!)` | `Referral!` | Invites a friend. You earn $25 credit when they sign up. |
 | `markNotificationsRead(ids: [ID!])` | `Int!` | Marks notifications read (all of them when ids is omitted). Returns how many changed. |
 | `updateProfile(input: UpdateProfileInput!)` | `Customer!` | Updates your name or contact phone. |
-| `resetDemoData` | `Customer!` | Restores the signed-in customer's data to its seeded state. |
+| `resetDemoData` | `Customer!` | Restores the signed-in customer's data to its seeded state (a demo sandbox gets its fixture back). |
 | `setServiceFault(service: ServiceName!, mode: FaultMode!)` | `[ServiceFault!]!` | Demo: make a mock downstream service misbehave for your requests only. |
 
 ### Subscriptions (SSE)
@@ -358,8 +374,11 @@ scripts/                vercel-build, smoke test, schema printing and docs
 - Circuit breakers and the in-memory pub/sub live per serverless instance. The breaker still protects
   each instance; cross-instance events reach subscribers through their poll (about one second).
   Rate limits are shared across instances because they live in Postgres.
-- Each SSE stream completes after about 50 seconds (the function time limit). Clients resubscribe
-  if the order is not yet terminal; [INTEGRATION.md](INTEGRATION.md) shows how.
+- Each SSE stream completes after about 110 seconds (the function limit is 120). That covers a shipped
+  or picked-up order in the demo, but clients should still resubscribe if the last value is not
+  terminal; [INTEGRATION.md](INTEGRATION.md) shows how.
+- Stock restocks itself before a variant sells out, so the public demo never runs dry. Variants listed
+  as sold out (stock 0) stay sold out.
 - The mock services share the gateway's database for convenience, in their own `svc_*` tables.
 - Payments accept only published processor test numbers. There is no real payment provider, and no real
   card, carrier, person or phone number anywhere in this project.

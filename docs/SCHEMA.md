@@ -24,7 +24,8 @@ The SDL lives at [packages/client/schema.graphql](../packages/client/schema.grap
 | `checkDevice(imei: String!)` | `DeviceCompatibility!` | Bring-your-own-phone check by IMEI (15 digits). |
 | `checkSim(iccid: String!)` | `SimCheck!` | Validates a SIM number (ICCID) and whether it is free to use. |
 | `checkPromo(code: String!, quoteId: ID)` | `PromoCheck!` | Checks a promo code, optionally against a quote's plan and SIM choice. |
-| `availableNumbers(areaCode: String!)` | `[String!]!` | Suggested new phone numbers in an area code. |
+| `availableNumbers(areaCode: String!)` | `[String!]!` | Up to four free numbers in an area code (from other area codes if it is full). Pass one to startActivation or selectPhoneNumber. |
+| `demoSims(first: Int)` | `[String!]!` | Demo: SIM card numbers (ICCIDs) from the warehouse pool that are free to use with HAVE_SIM right now. |
 | `portEligibility(phoneNumber: String!, kind: PortKind)` | `PortEligibility!` | Whether a number can be transferred to Nimbus. |
 | `me` | `Customer` | The signed-in customer, or null. |
 | `quote(id: ID!)` | `Quote` | A quote by id. Anonymous quotes can be read by anyone with the id until a customer claims them. |
@@ -50,6 +51,8 @@ The SDL lives at [packages/client/schema.graphql](../packages/client/schema.grap
 | `applyPromoCode(input: QuotePromoInput!)` | `QuoteResult!` | Applies a checkout promo; returns InvalidCodeError with the reason if it does not apply. |
 | `removePromoCode(quoteId: ID!)` | `QuoteResult!` | Removes the promo from a quote. |
 | `setQuotePaymentMethod(input: QuotePaymentInput!)` | `QuoteResult!` | Chooses which saved card pays for the activation and future renewals. |
+| `selectPhoneNumber(input: SelectPhoneNumberInput!)` | `QuoteResult!` | Chooses a number from availableNumbers for the new line, or clears the choice. |
+| `setQuoteDevice(input: QuoteDeviceInput!)` | `QuoteResult!` | Adds a phone to the activation (paid today or financed), or removes it. |
 | `renewQuote(quoteId: ID!)` | `QuoteResult!` | Extends an expired or expiring quote and re-prices it. |
 | `submitActivation(input: SubmitActivationInput!)` | `OrderResult!` | Charges the card and places the activation order. Safe to retry with the same idempotency key. |
 | `retryEsimInstall(orderId: ID!)` | `EsimResult!` | Requests a fresh eSIM profile for an activation order whose download failed. |
@@ -62,13 +65,14 @@ The SDL lives at [packages/client/schema.graphql](../packages/client/schema.grap
 | `purchaseAddOn(input: PurchaseAddOnInput!)` | `OrderResult!` | Buys an add-on for this cycle with the account balance or the default card. |
 | `setAutopay(enabled: Boolean!, paymentMethodId: ID)` | `Account!` | Turns auto-pay on (requires a card) or off. |
 | `addFunds(input: AddFundsInput!)` | `PaymentResult!` | Charges a card and credits the balance. Clears a payment-due status once the balance is paid. |
-| `redeemVoucher(code: String!)` | `VoucherResult!` | Redeems a single-use voucher onto the balance. |
+| `redeemVoucher(code: String!)` | `VoucherResult!` | Redeems a voucher onto the balance. Demo codes (GIFT10, GIFT25, ...) work once per customer. |
+| `applyAccountPromo(code: String!)` | `AccountPromoResult!` | Applies a promo code to the account as balance credit, once per code: CLOUD9 ($9), SKYHIGH (20% of the plan), or a checkout code like WELCOME10. |
 | `changePlan(input: ChangePlanInput!)` | `Subscription!` | Switches plan now (difference charged to the balance) or at the next cycle. |
 | `cancelPendingPlanChange(subscriptionId: ID!)` | `Subscription!` | Cancels a plan change scheduled for the next cycle. |
 | `inviteFriend(email: String!)` | `Referral!` | Invites a friend. You earn $25 credit when they sign up. |
 | `markNotificationsRead(ids: [ID!])` | `Int!` | Marks notifications read (all of them when ids is omitted). Returns how many changed. |
 | `updateProfile(input: UpdateProfileInput!)` | `Customer!` | Updates your name or contact phone. |
-| `resetDemoData` | `Customer!` | Restores the signed-in customer's data to its seeded state. |
+| `resetDemoData` | `Customer!` | Restores the signed-in customer's data to its seeded state (a demo sandbox gets its fixture back). |
 | `setServiceFault(service: ServiceName!, mode: FaultMode!)` | `[ServiceFault!]!` | Demo: make a mock downstream service misbehave for your requests only. |
 
 ### Subscriptions (SSE)
@@ -92,6 +96,11 @@ The SDL lives at [packages/client/schema.graphql](../packages/client/schema.grap
 | `autopay` | `Boolean!` |  |
 | `subscriptions` | `[Subscription!]!` |  |
 | `transactions(first: Int, after: String)` | `TransactionConnection!` |  |
+| `appliedPromos` | `[AppliedPromo!]!` | Promo codes applied to this account with applyAccountPromo, newest first. |
+
+### AccountPromoResult
+
+One of: `Account` | `InvalidCodeError` | `ValidationError`
 
 ### AccountStatus
 
@@ -155,6 +164,15 @@ The SDL lives at [packages/client/schema.graphql](../packages/client/schema.grap
 | `city` | `String!` |  |
 | `state` | `String!` | Two-letter US state code |
 | `zip` | `String!` | 5-digit ZIP |
+
+### AppliedPromo
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `code` | `String!` |  |
+| `label` | `String!` |  |
+| `credit` | `Money!` | Credit added to the balance. |
+| `appliedAt` | `DateTime!` |  |
 
 ### AuthPayload
 
@@ -223,6 +241,7 @@ The SDL lives at [packages/client/schema.graphql](../packages/client/schema.grap
 | `referral` | `ReferralSummary!` |  |
 | `openQuote` | `Quote` | The newest open activation quote, for resuming a checkout. |
 | `demoFaults` | `[ServiceFault!]!` |  |
+| `sandboxExpiresAt` | `DateTime` | Demo data only: when this account and everything in it is deleted. Each sign-in or refresh pushes it back. Null for real accounts. |
 
 ### DailyUsage
 
@@ -280,6 +299,7 @@ ISO-8601 timestamp, e.g. 2026-12-15T18:30:00.000Z
 | `id` | `ID!` |  |
 | `name` | `String!` |  |
 | `hex` | `String!` |  |
+| `legacyIds` | `[ID!]!` | Ids this finish had before the brand-safe rename (e.g. dusk for midnight). SKUs built from them still work. |
 
 ### DeviceCompatibility
 
@@ -296,6 +316,14 @@ ISO-8601 timestamp, e.g. 2026-12-15T18:30:00.000Z
 - `GOOD`
 - `CRACKED`
 - `DEAD`
+
+### DeviceFinancing
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `monthlyPayment` | `Money!` |  |
+| `monthsLeft` | `Int!` |  |
+| `remaining` | `Money!` | Still to pay: monthlyPayment x monthsLeft. |
 
 ### DeviceVariant
 
@@ -407,6 +435,20 @@ Implements `UserError`.
 ### JSON
 
 Arbitrary JSON value
+
+### LineDevice
+
+The phone on a line.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `sku` | `ID!` |  |
+| `device` | `Device!` |  |
+| `color` | `DeviceColor` |  |
+| `storageGb` | `Int!` |  |
+| `storageLabel` | `String!` |  |
+| `since` | `DateTime` | When it arrived. Null if unknown. |
+| `financing` | `DeviceFinancing` | Null when the phone is paid off or was bought outright. |
 
 ### LineItem
 
@@ -724,6 +766,8 @@ A resumable activation checkout. It expires after a period of inactivity.
 | `plan` | `Plan!` |  |
 | `simOption` | `SimOption` |  |
 | `iccid` | `String` |  |
+| `phoneNumber` | `String` | The number chosen from availableNumbers. Null means one is assigned at activation. |
+| `device` | `QuoteDevice` | A phone bought with the activation. It ships, so the quote needs a shipping address. |
 | `shippingAddress` | `Address` |  |
 | `paymentMethod` | `PaymentMethod` |  |
 | `promoCode` | `String` |  |
@@ -735,6 +779,30 @@ A resumable activation checkout. It expires after a period of inactivity.
 | `order` | `Order` |  |
 | `createdAt` | `DateTime!` |  |
 | `updatedAt` | `DateTime!` |  |
+
+### QuoteDevice
+
+A phone bought with an activation.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `sku` | `ID!` |  |
+| `device` | `Device!` |  |
+| `color` | `DeviceColor` |  |
+| `storageGb` | `Int!` |  |
+| `storageLabel` | `String!` |  |
+| `price` | `Money!` |  |
+| `financing` | `Boolean!` | True: 0% APR monthly payments. False: paid in full today. |
+| `monthlyPayment` | `Money` |  |
+| `months` | `Int` |  |
+
+### QuoteDeviceInput
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `quoteId` | `ID!` |  |
+| `sku` | `ID` | A DeviceVariant sku, or null to remove the phone. |
+| `financing` | `Boolean` |  |
 
 ### QuoteExpiredError
 
@@ -796,6 +864,13 @@ One of: `Quote` | `ValidationError` | `QuoteExpiredError` | `NotEligibleError` |
 | `joined` | `Int!` |  |
 | `creditEarned` | `Money!` |  |
 | `referrals` | `[Referral!]!` |  |
+
+### SelectPhoneNumberInput
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `quoteId` | `ID!` |  |
+| `phoneNumber` | `String` | A number from availableNumbers, or null to have one assigned. |
 
 ### SelectSimInput
 
@@ -878,6 +953,9 @@ Implements `UserError`.
 | --- | --- | --- |
 | `planId` | `ID!` |  |
 | `promoCode` | `String` |  |
+| `phoneNumber` | `String` | Optional: a number from availableNumbers. |
+| `deviceSku` | `ID` | Optional: a phone to buy with the line (a DeviceVariant sku). |
+| `deviceFinancing` | `Boolean` | With deviceSku: pay over 24 months at 0% APR instead of in full today. |
 
 ### Store
 
@@ -925,6 +1003,7 @@ Implements `UserError`.
 | `usage` | `UsageSummary!` |  |
 | `usageHistory(days: Int)` | `[DailyUsage!]!` |  |
 | `addOns` | `[OwnedAddOn!]!` |  |
+| `device` | `LineDevice` | The phone on this line, if Nimbus knows it (bought with an activation or an upgrade, or seeded). |
 
 ### SubscriptionStatus
 

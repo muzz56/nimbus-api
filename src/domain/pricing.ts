@@ -32,8 +32,18 @@ export function promoBlocker(promo: Pick<Promo, 'kind' | 'checkout' | 'expiresAt
   return null;
 }
 
+/** A phone bought with an activation: paid in full today, or 0% APR over FINANCE_MONTHS. */
+export interface ActivationDevice {
+  name: string;
+  variantLabel: string;
+  priceCents: number;
+  financing: boolean;
+}
+
+export const monthlyDevicePayment = (priceCents: number) => Math.ceil(priceCents / FINANCE_MONTHS);
+
 /** Activation order: what is due today and what recurs monthly. */
-export function priceActivation(plan: Plan, sim: SimChoice | null, promo: Promo | null): Breakdown {
+export function priceActivation(plan: Plan, sim: SimChoice | null, promo: Promo | null, device: ActivationDevice | null = null): Breakdown {
   const lines: Line[] = [];
   if (plan.trialDays) lines.push({ label: `${plan.name} plan`, detail: `${plan.trialDays} days free`, amountCents: 0, monthly: false });
   else lines.push({ label: `${plan.name} plan`, detail: 'First month', amountCents: plan.priceCents, monthly: true });
@@ -45,7 +55,14 @@ export function priceActivation(plan: Plan, sim: SimChoice | null, promo: Promo 
     lines.push({ label: 'Standard shipping', detail: '2 to 4 business days', amountCents: 0, monthly: false });
   }
 
+  // A financed phone adds a monthly line; one paid in full is due today. Either way, sales tax
+  // on the full device price is due today, as for upgrades.
+  if (device && !device.financing) lines.push({ label: device.name, detail: device.variantLabel, amountCents: device.priceCents, monthly: false });
   const subtotal = lines.reduce((s, l) => s + l.amountCents, 0);
+  // Monthly device payments are not due today, so the financed line comes after the subtotal.
+  const deviceMonthly = device?.financing ? monthlyDevicePayment(device.priceCents) : 0;
+  if (device?.financing) lines.push({ label: device.name, detail: `${device.variantLabel} · ${FINANCE_MONTHS} mo at 0% APR`, amountCents: deviceMonthly, monthly: true });
+  if (device && sim !== 'SHIP') lines.push({ label: 'Standard shipping', detail: '2 to 4 business days', amountCents: 0, monthly: false });
   let discount = 0;
   let balanceCredit = 0;
   const usable = promo && !promoBlocker(promo, plan, sim) ? promo : null;
@@ -56,14 +73,14 @@ export function priceActivation(plan: Plan, sim: SimChoice | null, promo: Promo 
   if (discount > 0) lines.push({ label: usable!.label, detail: usable!.code, amountCents: -discount, monthly: false });
 
   const taxable = Math.max(0, subtotal - discount);
-  const tax = taxOn(taxable);
+  const tax = taxOn(taxable) + (device?.financing ? taxOn(device.priceCents) : 0);
   return {
     lines,
     subtotalCents: subtotal,
     discountCents: discount,
     taxCents: tax,
     dueTodayCents: taxable + tax,
-    monthlyCents: plan.trialDays ? 0 : plan.priceCents,
+    monthlyCents: (plan.trialDays ? 0 : plan.priceCents) + deviceMonthly,
     balanceCreditCents: balanceCredit,
   };
 }

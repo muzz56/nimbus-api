@@ -2,7 +2,7 @@ import type { Plugin } from 'graphql-yoga';
 import { getConfig } from '../config';
 
 /** The two frontends (GitHub Pages and Vercel), plus any localhost port for development. */
-export const DEFAULT_ORIGINS = ['https://muzz56.github.io', 'https://muzz56.vercel.app'];
+export const DEFAULT_ORIGINS = ['https://muzz56.github.io', 'https://muzz56.vercel.app', 'https://nimbus-my-account.vercel.app'];
 
 const ALLOWED_HEADERS = 'content-type, authorization, x-request-id, idempotency-key, accept, apollo-require-preflight, x-apollo-operation-name';
 const EXPOSED_HEADERS = 'x-request-id, ratelimit-limit, ratelimit-remaining, ratelimit-reset, retry-after';

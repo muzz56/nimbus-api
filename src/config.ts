@@ -26,7 +26,8 @@ export function getConfig() {
       windowSeconds: Number(env.RATE_LIMIT_WINDOW_SECONDS || 60),
       max: Number(env.RATE_LIMIT_MAX || 120),
     },
-    signInLimit: { perEmail: 5, perIp: 20, windowSeconds: 15 * 60 },
+    /** Real addresses: strict. @nimbus.example demo addresses skip the per-email limit (public demo buttons) and share a looser per-IP one. */
+    signInLimit: { perEmail: 5, perIp: 20, demoPerIp: 60, windowSeconds: 15 * 60 },
     /** Multiplies every mock-service timeline. Tests use a tiny value so async flows finish fast. */
     timelineScale: Number(env.TIMELINE_SCALE || 1),
     /** Simulated network latency added by the in-process transport. */
@@ -34,7 +35,7 @@ export function getConfig() {
     graphqlMaxDepth: Number(env.GRAPHQL_MAX_DEPTH || 10),
     graphqlMaxCost: Number(env.GRAPHQL_MAX_COST || 8000),
     graphqlMaxAliases: Number(env.GRAPHQL_MAX_ALIASES || 20),
-    subscriptionMaxSeconds: Number(env.SUBSCRIPTION_MAX_SECONDS || 50),
+    subscriptionMaxSeconds: Number(env.SUBSCRIPTION_MAX_SECONDS || 110),
     subscriptionPollMs: Number(env.SUBSCRIPTION_POLL_MS || 1000),
     commit: env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || 'local',
   };

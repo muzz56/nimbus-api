@@ -3,7 +3,12 @@
  * (signed, stateless), stock reservations, shipments with tracking, and IMEI checks.
  */
 import { createHmac } from 'node:crypto';
+import { canonicalSku } from '../domain/fixtures';
 import { createService, fault, header, json, problem, shortId, stageAt, withIdempotency, type Route, type ServiceEnv } from './kit';
+
+/** Stock never runs out for the public demo: a SKU that dips below this is restocked. */
+const RESTOCK_BELOW = 3;
+const RESTOCK_UNITS = 25;
 
 const QUOTE_SECRET = 'inventory-service-demo-signing-key';
 const TRADE_IN_TTL_MS = 30 * 60 * 1000;
@@ -72,7 +77,8 @@ const routes: Route[] = [
     'GET',
     /^\/v1\/skus\/([^/]+)$/,
     async (_req, [sku], env) => {
-      const item = await env.db.svcInventorySku.findUnique({ where: { sku } });
+      // SKUs built from colour ids retired in the brand-safe rename still resolve.
+      const item = await env.db.svcInventorySku.findUnique({ where: { sku: canonicalSku(sku) } });
       return item ? json(200, item) : problem(404, 'sku_not_found', 'Unknown SKU.');
     },
   ],
@@ -106,13 +112,15 @@ const routes: Route[] = [
     /^\/v1\/reservations$/,
     async (req, _p, env) =>
       withIdempotency(env, 'inventory:reserve', header(req, 'idempotency-key'), async () => {
-        const sku = String((req.body as { sku?: string })?.sku);
+        const sku = canonicalSku(String((req.body as { sku?: string })?.sku));
         if (fault(req) === 'REJECT') return problem(409, 'out_of_stock', 'That phone just sold out (demo fault).');
         const updated = await env.db.svcInventorySku.updateMany({ where: { sku, stock: { gt: 0 } }, data: { stock: { decrement: 1 } } });
         if (updated.count === 0) {
           const exists = await env.db.svcInventorySku.findUnique({ where: { sku } });
           return exists ? problem(409, 'out_of_stock', 'That phone is out of stock in this colour and size.') : problem(404, 'sku_not_found', 'Unknown SKU.');
         }
+        // A SKU that sells is restocked before it runs out; one listed as sold out (stock 0) stays so.
+        await env.db.svcInventorySku.updateMany({ where: { sku, stock: { lt: RESTOCK_BELOW } }, data: { stock: { increment: RESTOCK_UNITS } } });
         return json(201, { reservationId: shortId('rsv'), sku });
       }),
   ],
@@ -120,7 +128,7 @@ const routes: Route[] = [
     'POST',
     /^\/v1\/reservations\/release$/,
     async (req, _p, env) => {
-      const sku = String((req.body as { sku?: string })?.sku);
+      const sku = canonicalSku(String((req.body as { sku?: string })?.sku));
       await env.db.svcInventorySku.updateMany({ where: { sku }, data: { stock: { increment: 1 } } });
       return json(200, { released: true });
     },

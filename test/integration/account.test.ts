@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ADD_CARD, CARD, key, makeApp } from './helpers';
+import { ADD_CARD, CARD, db, key, makeApp } from './helpers';
 
 describe('account management', () => {
   const app = makeApp();
@@ -31,13 +31,24 @@ describe('account management', () => {
     expect(tooMuch.__typename).toBe('ValidationError');
   });
 
-  it('redeems a voucher exactly once', async () => {
+  it('redeems a single-use voucher exactly once across customers', async () => {
+    await db.voucher.create({ data: { code: 'ONEOFF5', amountCents: 500 } });
     const s = await app.signIn();
     const redeem = `mutation($c: String!) { redeemVoucher(code: $c) { __typename ... on Account { balance { cents } } ... on InvalidCodeError { message } } }`;
-    const first = (await app.ok(redeem, { c: 'gift-10' }, s.token)).redeemVoucher;
-    expect(first).toEqual({ __typename: 'Account', balance: { cents: -1000 } });
+    const first = (await app.ok(redeem, { c: 'one-off-5' }, s.token)).redeemVoucher;
+    expect(first).toEqual({ __typename: 'Account', balance: { cents: -500 } });
     const other = await app.signIn();
-    expect((await app.ok(redeem, { c: 'GIFT10' }, other.token)).redeemVoucher.__typename).toBe('InvalidCodeError');
+    expect((await app.ok(redeem, { c: 'ONEOFF5' }, other.token)).redeemVoucher.__typename).toBe('InvalidCodeError');
+  });
+
+  it('lets every customer redeem a demo voucher once', async () => {
+    const redeem = `mutation($c: String!) { redeemVoucher(code: $c) { __typename ... on Account { balance { cents } } ... on InvalidCodeError { message } } }`;
+    const a = await app.signIn();
+    const b = await app.signIn();
+    expect((await app.ok(redeem, { c: 'gift-10' }, a.token)).redeemVoucher).toEqual({ __typename: 'Account', balance: { cents: -1000 } });
+    expect((await app.ok(redeem, { c: 'GIFT10' }, b.token)).redeemVoucher).toEqual({ __typename: 'Account', balance: { cents: -1000 } });
+    const again = (await app.ok(redeem, { c: 'GIFT10' }, a.token)).redeemVoucher;
+    expect(again).toMatchObject({ __typename: 'InvalidCodeError', message: 'You have already used this voucher.' });
   });
 
   it('a declined card cannot clear a balance; a new card can, and service resumes', async () => {

@@ -64,6 +64,7 @@ describe('API protections', () => {
     expect((await preflight('https://muzz56.github.io')).headers.get('access-control-allow-origin')).toBe('https://muzz56.github.io');
     expect((await preflight('http://localhost:8081')).headers.get('access-control-allow-origin')).toBe('http://localhost:8081');
     expect((await preflight('https://muzz56.vercel.app')).headers.get('vary')).toMatch(/origin/i);
+    expect((await preflight('https://nimbus-my-account.vercel.app')).headers.get('access-control-allow-origin')).toBe('https://nimbus-my-account.vercel.app');
     // Unknown origins get no header at all; the string "null" would admit sandboxed iframes.
     expect((await preflight('https://evil.example')).headers.get('access-control-allow-origin')).toBeNull();
     expect((await preflight('null')).headers.get('access-control-allow-origin')).toBeNull();

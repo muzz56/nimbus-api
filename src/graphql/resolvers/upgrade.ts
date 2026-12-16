@@ -8,16 +8,22 @@ import { requireCustomer, type GraphQLContext } from '../context';
 import { as, asResult, orThrow, reject } from '../results';
 import { parse, upgradeOrder } from '../validation';
 import { newOrderNumber } from './activation';
+import { lineFinancing } from './types';
 
 async function eligibility(ctx: GraphQLContext) {
   const customer = requireCustomer(ctx);
   const account = await ctx.db.account.findUnique({ where: { customerId: customer.id }, include: { subscriptions: { where: { status: { in: ['ACTIVE', 'SUSPENDED'] } } } } });
   const sub = account?.subscriptions[0] ?? null;
-  const base = { subscriptionId: sub?.id ?? null, currentPlan: sub ? await ctx.loaders.plan.load(sub.planId) : null, devicePaymentsLeft: 0 };
+  const base = { subscriptionId: sub?.id ?? null, currentPlan: sub ? await ctx.loaders.plan.load(sub.planId) : null, devicePaymentsLeft: sub ? (lineFinancing(sub)?.remaining ?? 0) : 0 };
   if (!account || !sub) return { ...base, eligible: false, reason: 'You need an active Nimbus line to upgrade. Activate one first.' };
   if (account.status !== 'ACTIVE' || sub.status !== 'ACTIVE') return { ...base, eligible: false, reason: 'Pay your balance to unlock upgrades.' };
-  const open = await ctx.db.order.findFirst({ where: { customerId: customer.id, type: 'UPGRADE', status: { in: ['PLACED', 'PROCESSING', 'SHIPPED', 'READY_FOR_PICKUP'] } } });
-  if (open) return { ...base, eligible: false, reason: `You already have an upgrade on the way (order ${open.number}).` };
+  // Stored status can lag the downstream services (state is pulled on read), so bring each
+  // unfinished upgrade up to date before deciding. A delivered order no longer blocks.
+  const unfinished = await ctx.db.order.findMany({ where: { customerId: customer.id, type: 'UPGRADE', status: { in: ['PLACED', 'PROCESSING', 'SHIPPED', 'READY_FOR_PICKUP', 'DELIVERED'] } } });
+  for (const o of unfinished) {
+    const current = await syncOrder(ctx, o);
+    if (!isTerminalOrder(current.status)) return { ...base, eligible: false, reason: `You already have an upgrade on the way (order ${current.number}).` };
+  }
   return { ...base, eligible: true, reason: null };
 }
 
