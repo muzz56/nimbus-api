@@ -56,8 +56,11 @@ export function buildYoga(opts: YogaOptions = {}): YogaServerInstance<Record<str
     graphqlEndpoint: '/api/graphql',
     landingPage: false,
     graphiql: { title: 'Nimbus API', defaultQuery: PLAYGROUND_QUERY, shouldPersistHeaders: true },
-    // CORS is handled by useCors() below.
+    // CORS is handled by useCors() below (and withCors() around the Vercel function).
     cors: false,
+    // Clients may send up to 10 operations in one POST (Apollo's BatchHttpLink), e.g. the queries
+    // a screen fires right after sign-in. Each operation still goes through every limit below.
+    batching: { limit: 10 },
     context: async (initial) => ({ ...initial, ...(await buildContext(deps, initial)) }),
     logging: {
       debug: (...a) => logger.debug(a.map(String).join(' ')),

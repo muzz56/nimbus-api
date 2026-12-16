@@ -25,6 +25,8 @@ export function getConfig() {
     rateLimit: {
       windowSeconds: Number(env.RATE_LIMIT_WINDOW_SECONDS || 60),
       max: Number(env.RATE_LIMIT_MAX || 120),
+      /** Requests with a valid access token get more room: one sign-in fans out into several queries, and polling adds more. */
+      authenticatedMax: Number(env.RATE_LIMIT_AUTH_MAX || 600),
     },
     /** Real addresses: strict. @nimbus.example demo addresses skip the per-email limit (public demo buttons) and share a looser per-IP one. */
     signInLimit: { perEmail: 5, perIp: 20, demoPerIp: 60, windowSeconds: 15 * 60 },

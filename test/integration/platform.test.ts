@@ -65,6 +65,12 @@ describe('API protections', () => {
     expect((await preflight('http://localhost:8081')).headers.get('access-control-allow-origin')).toBe('http://localhost:8081');
     expect((await preflight('https://muzz56.vercel.app')).headers.get('vary')).toMatch(/origin/i);
     expect((await preflight('https://nimbus-my-account.vercel.app')).headers.get('access-control-allow-origin')).toBe('https://nimbus-my-account.vercel.app');
+    // Headers a client asks for (Apollo client name, tracing) are approved for allowed origins.
+    const asked = await app.yoga.fetch('http://test/api/graphql', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://muzz56.github.io', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type,apollographql-client-name,baggage' },
+    });
+    expect(asked.headers.get('access-control-allow-headers')).toMatch(/apollographql-client-name.*baggage/);
     // Unknown origins get no header at all; the string "null" would admit sandboxed iframes.
     expect((await preflight('https://evil.example')).headers.get('access-control-allow-origin')).toBeNull();
     expect((await preflight('null')).headers.get('access-control-allow-origin')).toBeNull();
@@ -126,5 +132,57 @@ describe('subscriptions over SSE', () => {
       body: JSON.stringify({ query: `subscription { orderUpdated(orderId: "x") { status } }` }),
     });
     expect(await res.text()).toContain('UNAUTHENTICATED');
+  });
+});
+
+describe('CORS on early exits, batching and the signed-in limit', () => {
+  const app = makeApp();
+  const ORIGIN = 'https://muzz56.github.io';
+  const post = (body: string, headers: Record<string, string> = {}, method = 'POST') =>
+    app.yoga.fetch('http://test/api/graphql', { method, headers: { 'content-type': 'application/json', origin: ORIGIN, 'x-forwarded-for': `10.77.${Math.floor(Math.random() * 250)}.1`, ...headers }, body: method === 'GET' ? undefined : body });
+
+  it('sends CORS headers on every error status a browser can get from the API', async () => {
+    // A request without a query is a GraphQL error at HTTP 200: readable too.
+    expect((await post('{}')).headers.get('access-control-allow-origin')).toBe(ORIGIN);
+    const cases: [string, Response | Promise<Response>][] = [
+      ['malformed JSON', post('{"query": ')],
+      ['wrong method', post('{"query":"{ __typename }"}', {}, 'PUT')],
+      ['token limit', post(JSON.stringify({ query: `{ ${Array.from({ length: 1600 }, () => '__typename').join(' ')} }` }))],
+      ['batch over 10', post(JSON.stringify(Array.from({ length: 11 }, () => ({ query: '{ __typename }' }))))],
+    ];
+    for (const [name, pending] of cases) {
+      const res = await pending;
+      // Validation errors (token limit) are GraphQL errors at 200; the rest are HTTP errors.
+      if (name !== 'token limit') expect(res.status, name).toBeGreaterThanOrEqual(400);
+      else expect(await res.text(), name).toContain('errors');
+      expect(res.headers.get('access-control-allow-origin'), name).toBe(ORIGIN);
+    }
+  });
+
+  it('runs a batch of operations as one request', async () => {
+    const ip = '10.78.0.1';
+    const res = await post(JSON.stringify([{ query: '{ plans { id } }' }, { query: '{ addOns { id } }' }, { query: '{ demoUsers { email } }' }]), { 'x-forwarded-for': ip });
+    const body = (await res.json()) as { data: Record<string, unknown[]> }[];
+    expect(body).toHaveLength(3);
+    expect(body[0].data.plans.length).toBeGreaterThan(0);
+    expect(body[2].data.demoUsers).toHaveLength(3);
+    // The batch counted once against the limit.
+    expect(Number(res.headers.get('ratelimit-remaining'))).toBe(119);
+  });
+
+  it('gives signed-in traffic a higher ceiling than anonymous traffic from the same IP', async () => {
+    const ip = '10.79.0.1';
+    const s = await app.signIn(undefined, '10.79.9.9');
+    const burst = await Promise.all(Array.from({ length: 150 }, () => post('{"query":"{ me { id } }"}', { 'x-forwarded-for': ip, authorization: `Bearer ${s.token}` })));
+    expect(burst.filter((r) => r.status === 429)).toHaveLength(0);
+    expect(burst[0].headers.get('ratelimit-limit')).toBe('600');
+    // Anonymous requests from that IP are already past their 120.
+    const anon = await post('{"query":"{ __typename }"}', { 'x-forwarded-for': ip });
+    expect(anon.status).toBe(429);
+    expect(anon.headers.get('access-control-allow-origin')).toBe(ORIGIN);
+    expect(anon.headers.get('retry-after')).toBeTruthy();
+    // A forged token does not get the higher ceiling.
+    const forged = await post('{"query":"{ __typename }"}', { 'x-forwarded-for': ip, authorization: 'Bearer not.a.token' });
+    expect(forged.status).toBe(429);
   });
 });

@@ -15,7 +15,10 @@ as an offline fallback.
 
 CORS allows `https://muzz56.github.io`, `https://muzz56.vercel.app`,
 `https://nimbus-my-account.vercel.app` and any `localhost` or `127.0.0.1` port (Vite on 5173, Expo
-web on 8081). Native iOS and Android builds send no `Origin` header, so CORS doesn't apply to them.
+web on 8081). Native iOS and Android builds send no `Origin` header, so CORS doesn't apply to them. Every response to an allowed origin carries the CORS
+headers, including 429s (with `Retry-After`, `RateLimit-*` exposed), validation errors and 500s.
+The one exception is an error from the hosting platform itself (for example a function timeout),
+which a browser reports as a network error: treat that like a transient failure and retry.
 
 ### New since the first integration (all additive; nothing existing changed shape)
 
@@ -156,8 +159,11 @@ dependency on this repo. Copy it into `src/data/apollo.ts` in each app. It gives
 
 - `Authorization: Bearer <access token>` on every request.
 - On `UNAUTHENTICATED`, a **single-flight refresh**: concurrent failures wait for one
-  `refreshSession` call, then retry once. If the refresh fails, it clears the tokens and calls
-  `onSignedOut`.
+  `refreshSession` call, then retry once. If the server refuses the refresh token, it clears the
+  tokens and calls `onSignedOut(reason)` with the server's `extensions.reason`
+  (`DEMO_SESSION_EXPIRED`, `REFRESH_TOKEN_REUSED`, or undefined). A refresh that fails for a
+  transient reason (network, 429, 5xx) keeps the session instead of signing the user out.
+- Optional `batch: true`: operations issued together go out as one POST (up to 10).
 - Subscriptions over **SSE** with `graphql-sse`, or `realtime: 'poll'` to turn them off.
 - Cache policies for value objects without ids (`Money`, `UsageMeter`, `PriceBreakdown`).
 - `newIdempotencyKey()` and `localStorageTokens()`.
@@ -172,7 +178,10 @@ export const tokens = localStorageTokens('nimbus.tokens');
 export const client = createNimbusApolloClient({
   uri: import.meta.env.VITE_NIMBUS_API_URL,
   tokens,
-  onSignedOut: () => useStore.getState().setAccount(null),
+  // reason is the server's extensions.reason, e.g. 'DEMO_SESSION_EXPIRED' when the demo sandbox ended.
+  onSignedOut: (reason) => useStore.getState().setAccount(null, reason),
+  // Optional: send the queries a screen fires together (e.g. right after sign-in) as one POST.
+  batch: true,
 });
 ```
 
@@ -216,7 +225,7 @@ export const client = createNimbusApolloClient({
   tokens: Platform.OS === 'web' ? localStorageTokens(KEY) : secureTokens,
   // expo/fetch streams response bodies on iOS and Android, which SSE needs.
   sseFetch: Platform.OS === 'web' ? undefined : (expoFetch as unknown as typeof fetch),
-  onSignedOut: () => useSession.getState().signOut(),
+  onSignedOut: (reason) => useSession.getState().signOut(reason),
 });
 
 /** Hermes has no crypto.randomUUID; use expo-crypto for idempotency keys. */
@@ -377,7 +386,8 @@ else setError(r.message);
 | `SERVICE_UNAVAILABLE` | A downstream service's circuit is open | Retry later. `ServiceHealth` shows which |
 | `INTERNAL_SERVER_ERROR` | Masked unexpected error; logged server-side with a request id | Generic error |
 
-Limits worth knowing: 120 requests per minute per IP; 5 sign-in codes per email and 20 per IP per
+Limits worth knowing: 120 requests per minute per IP without a token, 600 with a valid access
+token (a batched POST counts once); 5 sign-in codes per email and 20 per IP per
 15 minutes (for `@nimbus.example` addresses: no per-email limit, 60 per IP); 10 voucher and 10
 account-promo attempts per 10 minutes; query depth 10, aliases 20, cost 8000.
 

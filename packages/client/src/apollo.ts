@@ -3,10 +3,15 @@
  * Copy it into a frontend, or import it if you consume this package.
  *
  *  - Bearer access token on every request, refreshed once on UNAUTHENTICATED (single flight).
+ *    If the refresh is refused, onSignedOut gets the server's reason (e.g. DEMO_SESSION_EXPIRED:
+ *    the demo sandbox ended, so a new sign-in gets a fresh copy). A refresh that fails for a
+ *    transient reason (network, 429, 5xx) keeps the tokens and does not sign the user out.
+ *  - Optional batching: `batch: true` sends the operations a screen fires together in one POST.
  *  - Subscriptions over SSE (graphql-sse). On React Native pass `sseFetch` from 'expo/fetch',
  *    which supports streamed responses; or set realtime: 'poll' to skip SSE entirely.
  */
 import { ApolloClient, ApolloLink, HttpLink, InMemoryCache, Observable, fromPromise, split, type FetchResult, type Operation } from '@apollo/client';
+import { BatchHttpLink } from '@apollo/client/link/batch-http';
 import { setContext } from '@apollo/client/link/context';
 import { onError } from '@apollo/client/link/error';
 import { getMainDefinition } from '@apollo/client/utilities';
@@ -33,8 +38,21 @@ export interface NimbusClientOptions {
   realtime?: 'sse' | 'poll';
   /** fetch used for SSE. Browsers: global fetch. React Native: `import { fetch } from 'expo/fetch'`. */
   sseFetch?: typeof fetch;
-  /** Called when refresh fails and the user must sign in again. */
-  onSignedOut?: () => void;
+  /**
+   * Called when the refresh token is refused and the user must sign in again, with the server's
+   * `extensions.reason` if it gave one: DEMO_SESSION_EXPIRED (demo sandbox ended) or
+   * REFRESH_TOKEN_REUSED (a rotated token was presented again).
+   */
+  onSignedOut?: (reason?: string) => void;
+  /** Batch operations issued in the same tick into one request (up to 10; the server's limit). */
+  batch?: boolean;
+}
+
+/** The refresh token was refused (as opposed to a network or server hiccup). */
+export class RefreshError extends Error {
+  constructor(readonly reason?: string) {
+    super('refresh failed');
+  }
 }
 
 const REFRESH = `mutation RefreshSession($refreshToken: String!) { refreshSession(refreshToken: $refreshToken) { accessToken refreshToken } }`;
@@ -68,14 +86,17 @@ export function createNimbusApolloClient(opts: NimbusClientOptions) {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ query: REFRESH, variables: { refreshToken: current.refreshToken } }),
         });
-        const json = (await res.json()) as { data?: { refreshSession?: Tokens } };
+        // Rate limited or a server error: keep the session; the next request tries again.
+        if (res.status === 429 || res.status >= 500) return null;
+        const json = (await res.json()) as { data?: { refreshSession?: Tokens }; errors?: { extensions?: { reason?: string } }[] };
         const next = json.data?.refreshSession;
-        if (!next) throw new Error('refresh failed');
+        if (!next) throw new RefreshError(json.errors?.[0]?.extensions?.reason);
         await opts.tokens.set(next);
         return next.accessToken;
-      } catch {
+      } catch (e) {
+        if (!(e instanceof RefreshError)) return null; // network failure: keep the session
         await opts.tokens.clear();
-        opts.onSignedOut?.();
+        opts.onSignedOut?.(e.reason);
         return null;
       } finally {
         refreshing = null;
@@ -100,7 +121,7 @@ export function createNimbusApolloClient(opts: NimbusClientOptions) {
     });
   });
 
-  const http = new HttpLink({ uri: opts.uri });
+  const http: ApolloLink = opts.batch ? new BatchHttpLink({ uri: opts.uri, batchMax: 10, batchInterval: 10 }) : new HttpLink({ uri: opts.uri });
   let transport: ApolloLink = http;
 
   if (opts.realtime !== 'poll') {

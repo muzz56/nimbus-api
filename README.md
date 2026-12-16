@@ -20,7 +20,7 @@ Fictional brand and data. Built with AI-assisted engineering (Claude Code).
 | Real-time | GraphQL subscriptions over Server-Sent Events, with a polling fallback |
 | Auth | Email + one-time code, JWT access tokens, rotating refresh tokens with reuse detection |
 | Resilience | Per-call timeouts, retries with exponential backoff and jitter, idempotency keys, circuit breakers, typed error mapping |
-| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 119 Vitest tests |
+| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 126 Vitest tests |
 
 ## Architecture
 
@@ -230,7 +230,8 @@ Useful environment variables (all optional except `DATABASE_URL` and, in product
 | `DATABASE_URL` | | Postgres connection string |
 | `JWT_SECRET` | dev-only value | Signs access tokens; keys hashed codes and refresh tokens. Required in production |
 | `DEMO_MODE` | `true` | Return sign-in codes in the response; enables fault injection |
-| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_SECONDS` | `120` / `60` | Per-IP request limit |
+| `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_SECONDS` | `120` / `60` | Per-IP request limit without a valid access token (a batch of up to 10 operations counts once) |
+| `RATE_LIMIT_AUTH_MAX` | `600` | Per-IP limit for requests with a valid access token |
 | `GRAPHQL_MAX_DEPTH` / `GRAPHQL_MAX_COST` / `GRAPHQL_MAX_ALIASES` | `10` / `8000` / `20` | Query limits |
 | `TIMELINE_SCALE` | `1` | Speeds up mock-service timelines (tests use `0.01`) |
 | `SUBSCRIPTION_MAX_SECONDS` | `50` | How long an SSE stream stays open |
