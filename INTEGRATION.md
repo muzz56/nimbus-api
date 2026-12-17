@@ -14,7 +14,7 @@ as an offline fallback.
 | Reference Apollo setup | [`packages/client/src/apollo.ts`](packages/client/src/apollo.ts) |
 
 CORS allows `https://muzz56.github.io`, `https://muzz56.vercel.app`,
-`https://nimbus-my-account.vercel.app` and any `localhost` or `127.0.0.1` port (Vite on 5173, Expo
+`https://nimbus-my-account.vercel.app`, `https://nimbus-activate.vercel.app` and any `localhost` or `127.0.0.1` port (Vite on 5173, Expo
 web on 8081). Native iOS and Android builds send no `Origin` header, so CORS doesn't apply to them. Every response to an allowed origin carries the CORS
 headers, including 429s (with `Retry-After`, `RateLimit-*` exposed), validation errors and 500s.
 The one exception is an error from the hosting platform itself (for example a function timeout),

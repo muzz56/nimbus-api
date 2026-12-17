@@ -65,6 +65,7 @@ describe('API protections', () => {
     expect((await preflight('http://localhost:8081')).headers.get('access-control-allow-origin')).toBe('http://localhost:8081');
     expect((await preflight('https://muzz56.vercel.app')).headers.get('vary')).toMatch(/origin/i);
     expect((await preflight('https://nimbus-my-account.vercel.app')).headers.get('access-control-allow-origin')).toBe('https://nimbus-my-account.vercel.app');
+    expect((await preflight('https://nimbus-activate.vercel.app')).headers.get('access-control-allow-origin')).toBe('https://nimbus-activate.vercel.app');
     // Headers a client asks for (Apollo client name, tracing) are approved for allowed origins.
     const asked = await app.yoga.fetch('http://test/api/graphql', {
       method: 'OPTIONS',

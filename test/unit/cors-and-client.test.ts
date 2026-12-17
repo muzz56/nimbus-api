@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // The package imports '@apollo/client', whose entry point needs React; Node tests use the core build.
 vi.mock('@apollo/client', async () => await import('@apollo/client/core'));
 import { createNimbusApolloClient, type Tokens } from '../../packages/client/src/apollo';
+import { handleMock } from '../../src/http/mock';
 import { withCors } from '../../src/plugins/cors';
 
 const req = (origin = 'https://muzz56.github.io') => new Request('https://api.test/api/graphql', { method: 'POST', headers: { origin } });
@@ -26,6 +27,20 @@ describe('withCors at the function boundary', () => {
     const evil = await withCors(() => new Response('{}', { status: 413 }))(req('https://evil.example'));
     expect(evil.headers.get('access-control-allow-origin')).toBeNull();
     expect(evil.headers.get('vary')).toBe('Origin');
+  });
+
+  it('answers the card tokens preflight from the Activate frontend', async () => {
+    const res = await handleMock(
+      new Request('https://api.test/api/mock/payments/v1/tokens', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://nimbus-activate.vercel.app', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' },
+      }),
+      'payments/v1/tokens',
+    );
+    expect(res.status).toBe(204);
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://nimbus-activate.vercel.app');
+    expect(res.headers.get('access-control-allow-methods')).toContain('POST');
+    expect(res.headers.get('access-control-allow-headers')).toContain('content-type');
   });
 });
 
