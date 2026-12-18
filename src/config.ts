@@ -39,6 +39,11 @@ export function getConfig() {
     graphqlMaxAliases: Number(env.GRAPHQL_MAX_ALIASES || 20),
     subscriptionMaxSeconds: Number(env.SUBSCRIPTION_MAX_SECONDS || 110),
     subscriptionPollMs: Number(env.SUBSCRIPTION_POLL_MS || 1000),
+    /**
+     * Shared with server-side proxies (Activate's Next.js server). A request carrying the matching
+     * x-nimbus-proxy-secret may name the visitor's address in x-nimbus-client-ip. Unset: the header is ignored.
+     */
+    proxySecret: env.NIMBUS_PROXY_SECRET || '',
     commit: env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) || 'local',
   };
 }

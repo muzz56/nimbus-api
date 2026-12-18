@@ -1,8 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import type { Customer } from '@prisma/client';
 import type { YogaInitialContext } from 'graphql-yoga';
 import { createAdapters, type Adapters, type ServiceClients } from '../adapters';
 import { verifyAccessToken } from '../auth/tokens';
+import { getConfig } from '../config';
 import type { Db } from '../db';
 import { unauthenticated } from '../errors';
 import { logger, type Logger } from '../logger';
@@ -29,7 +31,25 @@ export interface GraphQLContext extends YogaInitialContext {
   rateLimiter: RateLimiter;
 }
 
+/** Constant-time comparison. Hashing first gives equal-length buffers and hides the secret's length. */
+function secretMatches(given: string, expected: string) {
+  const digest = (v: string) => createHash('sha256').update(v).digest();
+  return timingSafeEqual(digest(given), digest(expected));
+}
+
+/**
+ * The address rate limits are keyed on. A trusted server-side proxy (one that sends the shared
+ * NIMBUS_PROXY_SECRET) names its visitor's address in x-nimbus-client-ip; otherwise each request
+ * would carry the proxy's own few egress addresses and all its visitors would share one budget.
+ * Everything else falls back to the platform's forwarding headers.
+ */
 export function clientIp(request: Request) {
+  const { proxySecret } = getConfig();
+  if (proxySecret) {
+    const given = request.headers.get('x-nimbus-proxy-secret');
+    const visitor = request.headers.get('x-nimbus-client-ip')?.trim();
+    if (given && visitor && isIP(visitor) && secretMatches(given, proxySecret)) return visitor;
+  }
   return (
     request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     request.headers.get('x-real-ip') ||

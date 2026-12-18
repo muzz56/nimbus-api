@@ -57,6 +57,31 @@ describe('API protections', () => {
     expect(otherIp.headers.get('ratelimit-remaining')).toBe('4');
   });
 
+  it('gives each visitor behind a trusted proxy their own request and sign-in budget', async () => {
+    process.env.NIMBUS_PROXY_SECRET = 'integration-proxy-secret';
+    process.env.RATE_LIMIT_MAX = '30';
+    try {
+      const app = makeApp();
+      const via = (visitor: string, secret = 'integration-proxy-secret') => ({ 'x-forwarded-for': '76.76.21.21', 'x-nimbus-proxy-secret': secret, 'x-nimbus-client-ip': visitor });
+      const ask = (email: string, headers: Record<string, string>) =>
+        app.gql(`mutation($e: String!) { requestSignInCode(email: $e) { email } }`, { e: email }, undefined, headers);
+      const tag = Math.random().toString(36).slice(2, 8);
+      // Visitor A uses up the per-IP sign-in quota (20 real addresses per 15 minutes).
+      for (let i = 0; i < 20; i++) expect((await ask(`a${i}.${tag}@test.example`, via('198.51.100.1'))).errors).toBeUndefined();
+      expect((await ask(`a20.${tag}@test.example`, via('198.51.100.1'))).errors?.[0].extensions?.code).toBe('RATE_LIMITED');
+      // Visitor B, arriving from the same proxy address, still has a full quota.
+      const b = await ask(`b.${tag}@test.example`, via('198.51.100.2'));
+      expect(b.errors).toBeUndefined();
+      expect(b.headers.get('ratelimit-remaining')).toBe('29');
+      // A wrong secret means the visitor header is ignored: the request counts against the proxy's own address.
+      const forged = await app.gql(`{ __typename }`, {}, undefined, via('198.51.100.3', 'guess'));
+      expect(forged.headers.get('ratelimit-remaining')).toBe('29');
+      expect((await app.gql(`{ __typename }`, {}, undefined, via('198.51.100.4', 'guess'))).headers.get('ratelimit-remaining')).toBe('28');
+    } finally {
+      delete process.env.NIMBUS_PROXY_SECRET;
+    }
+  });
+
   it('sends CORS headers only for the frontends and localhost', async () => {
     const app = makeApp();
     const preflight = (origin: string) =>

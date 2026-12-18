@@ -6,6 +6,8 @@ import { logger } from '../logger';
 export const DEFAULT_ORIGINS = ['https://muzz56.github.io', 'https://muzz56.vercel.app', 'https://nimbus-my-account.vercel.app', 'https://nimbus-activate.vercel.app'];
 
 const ALLOWED_HEADERS = 'content-type, authorization, x-request-id, idempotency-key, accept, apollo-require-preflight, x-apollo-operation-name';
+/** Sent only by server-side proxies, never approved for browsers even when a preflight asks. */
+const SERVER_ONLY_HEADERS = ['x-nimbus-proxy-secret', 'x-nimbus-client-ip'];
 const EXPOSED_HEADERS = 'x-request-id, ratelimit-limit, ratelimit-remaining, ratelimit-reset, retry-after';
 
 export function isAllowedOrigin(origin: string | null) {
@@ -23,7 +25,7 @@ function allowedHeaders(request: Request) {
   const asked = (request.headers.get('access-control-request-headers') ?? '')
     .split(',')
     .map((h) => h.trim().toLowerCase())
-    .filter((h) => /^[a-z0-9-]{1,64}$/.test(h));
+    .filter((h) => /^[a-z0-9-]{1,64}$/.test(h) && !SERVER_ONLY_HEADERS.includes(h));
   return [...new Set([...ALLOWED_HEADERS.split(', '), ...asked])].join(', ');
 }
 

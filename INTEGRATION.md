@@ -391,6 +391,12 @@ token (a batched POST counts once); 5 sign-in codes per email and 20 per IP per
 15 minutes (for `@nimbus.example` addresses: no per-email limit, 60 per IP); 10 voucher and 10
 account-promo attempts per 10 minutes; query depth 10, aliases 20, cost 8000.
 
+Calling from your own server? Every visitor then arrives from your host's address and shares one
+budget. Send the visitor's IP in `x-nimbus-client-ip` and the shared `NIMBUS_PROXY_SECRET` in
+`x-nimbus-proxy-secret` (set the same value on both deployments); the API then keys every per-IP
+limit on the visitor. Without a matching secret the header is ignored. These headers are for
+server-to-server calls only and CORS won't approve them from a browser.
+
 ---
 
 ## 8. Idempotency keys

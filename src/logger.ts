@@ -6,7 +6,7 @@ export const logger = pino({
   level: getConfig().logLevel,
   base: { service: 'nimbus-api' },
   redact: {
-    paths: ['*.authorization', '*.password', '*.pin', '*.cvc', '*.number', '*.code', '*.refreshToken', '*.accessToken'],
+    paths: ['*.authorization', '*.password', '*.pin', '*.cvc', '*.number', '*.code', '*.refreshToken', '*.accessToken', '*["x-nimbus-proxy-secret"]', '*.proxySecret'],
     censor: '[redacted]',
   },
   timestamp: pino.stdTimeFunctions.isoTime,

@@ -20,7 +20,7 @@ Fictional brand and data. Built with AI-assisted engineering (Claude Code).
 | Real-time | GraphQL subscriptions over Server-Sent Events, with a polling fallback |
 | Auth | Email + one-time code, JWT access tokens, rotating refresh tokens with reuse detection |
 | Resilience | Per-call timeouts, retries with exponential backoff and jitter, idempotency keys, circuit breakers, typed error mapping |
-| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 126 Vitest tests |
+| Quality | DataLoader, zod validation, depth/cost/alias/token limits, per-IP rate limits, CORS allow-list, structured JSON logs, 134 Vitest tests |
 
 ## Architecture
 
@@ -190,6 +190,12 @@ Sign-in codes are limited to 5 per address and 20 per IP every 15 minutes. `@nim
 addresses skip the per-address limit, so the public demo buttons keep working, and share a looser
 60 per IP.
 
+A frontend that calls the API from its own server (Activate is Next.js) would otherwise put all
+its visitors behind its host's few egress addresses. With `NIMBUS_PROXY_SECRET` set on both sides,
+it sends the visitor's address in `x-nimbus-client-ip` with the secret in `x-nimbus-proxy-secret`;
+the API checks the secret in constant time and the address with `net.isIP`, and otherwise falls
+back to `x-forwarded-for`. Browsers can't send either header: CORS never approves them.
+
 | Input | Values |
 | --- | --- |
 | Test cards (only these tokenize) | `4242 4242 4242 4242` succeeds · `4000 0000 0000 0002` declines · `4000 0000 0000 9995` insufficient funds · `4000 0000 0000 0119` processor drops the first response · see `testCards` |
@@ -237,6 +243,7 @@ Useful environment variables (all optional except `DATABASE_URL` and, in product
 | `SUBSCRIPTION_MAX_SECONDS` | `50` | How long an SSE stream stays open |
 | `SERVICE_TRANSPORT` | `in-process` | `http` calls the services through `/api/mock/*` |
 | `CORS_ORIGINS` | | Extra allowed origins, comma-separated |
+| `NIMBUS_PROXY_SECRET` | | Shared with a server-side proxy (Activate). A request carrying it in `x-nimbus-proxy-secret` is rate-limited by the visitor IP in `x-nimbus-client-ip` |
 
 ## Deploy to Vercel
 
